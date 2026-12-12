@@ -56,6 +56,7 @@ import {
   getCachedCoverArt,
   hasCachedCoverArt,
   loadCoverArt,
+  renderPlaceholderArt,
 } from "../lib/cover-art.ts";
 import {
   renderError,
@@ -93,7 +94,11 @@ const COMMANDS = [
   ["play-uri", "play a Spotify track URL or URI"],
   ["poll", "show or set active polling interval (fast, normal, relaxed, or 1000-15000ms)"],
   ["source", "cycle or set playback source (api, macos, auto)"],
+  ["res", "cycle or set album cover resolution (8, 12, 16, 20, or custom 6-32)"],
 ] as const;
+
+export const RESOLUTIONS = [8, 12, 16, 20] as const;
+let currentArtResolution: number = 12;
 
 const DISPLAY_TICK_MS = 1000;
 const LOCAL_BRIDGE_POLL_MS = 1000;
@@ -207,14 +212,16 @@ function applySnapshotToWidget(setWidget: SetWidget, theme: Theme, snapshot: Pla
     setWidget(WIDGET_ID, renderIdle(idle, theme, { stale }));
     return;
   }
-  const coverArt = snapshot.coverUrl ? getCachedCoverArt(snapshot.coverUrl) : undefined;
-  if (snapshot.coverUrl && !hasCachedCoverArt(snapshot.coverUrl)) {
-    void loadCoverArt(snapshot.coverUrl).then((art) => {
+  const cachedArt = snapshot.coverUrl ? getCachedCoverArt(snapshot.coverUrl, currentArtResolution) : undefined;
+  if (snapshot.coverUrl && !hasCachedCoverArt(snapshot.coverUrl, currentArtResolution)) {
+    void loadCoverArt(snapshot.coverUrl, currentArtResolution).then((art) => {
       if (art && widgetCtx && lastSnapshot?.coverUrl === snapshot.coverUrl) {
         applySnapshotToWidget((id, lines) => widgetCtx!.ui.setWidget(id, lines), widgetCtx.ui.theme, lastSnapshot, lastSnapshotStale);
       }
     });
   }
+  // While cover art loads in background, render placeholder immediately so metadata updates with 0ms delay
+  const coverArt = cachedArt ?? (snapshot.coverUrl ? renderPlaceholderArt(currentArtResolution) : undefined);
   setWidget(WIDGET_ID, renderSnapshot(snapshot, theme, { stale, coverArt }));
 }
 
@@ -315,7 +322,8 @@ function resetDisplayTimer(ctx: WidgetCtx): void {
     if (!lastSnapshot) return;
     if (needsDisplayProgressUpdate(lastSnapshot)) {
       try {
-        const coverArt = lastSnapshot.coverUrl ? getCachedCoverArt(lastSnapshot.coverUrl) : undefined;
+        const cachedArt = lastSnapshot.coverUrl ? getCachedCoverArt(lastSnapshot.coverUrl, currentArtResolution) : undefined;
+        const coverArt = cachedArt ?? (lastSnapshot.coverUrl ? renderPlaceholderArt(currentArtResolution) : undefined);
         ctx.ui.setWidget(WIDGET_ID, renderSnapshot(lastSnapshot, ctx.ui.theme, { stale: lastSnapshotStale, coverArt }));
       } catch (error) {
         if (isStaleContextError(error)) clearDisplayTimer();
@@ -514,6 +522,22 @@ async function handleSpotifyCommand(pi: ExtensionAPI, args: string, ctx: WidgetC
     await refreshWidget((id, lines) => ctx.ui.setWidget(id, lines), theme);
     scheduleNextRefresh();
     showText(ctx, `Spotify playback source set to: ${currentPlaybackSource}.`);
+    return;
+  }
+
+  if (command === "res" || command === "resolution") {
+    const arg = trimmed.slice(command.length).trim().toLowerCase().replace(/x\d+$/, "");
+    const parsed = parseInt(arg, 10);
+    if (!Number.isNaN(parsed) && parsed >= 6 && parsed <= 32) {
+      currentArtResolution = parsed;
+    } else {
+      const idx = (RESOLUTIONS as readonly number[]).indexOf(currentArtResolution);
+      currentArtResolution = idx >= 0 ? RESOLUTIONS[(idx + 1) % RESOLUTIONS.length]! : 12;
+    }
+    if (lastSnapshot) {
+      applySnapshotToWidget((id, lines) => ctx.ui.setWidget(id, lines), theme, lastSnapshot, lastSnapshotStale);
+    }
+    showText(ctx, `Spotify cover resolution: ${currentArtResolution}x${currentArtResolution} (${Math.ceil(currentArtResolution / 2)} terminal lines)`);
     return;
   }
 

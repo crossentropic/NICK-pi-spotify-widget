@@ -41,9 +41,30 @@ export function decodeJpeg(buffer: Uint8Array | Buffer): DecodedImage | null {
   }
 }
 
+// Precomputed sRGB <-> Linear lookup tables for zero-cost gamma conversion
+const SRGB_TO_LINEAR = new Float32Array(256);
+const LINEAR_TO_SRGB = new Uint8Array(4096);
+
+for (let i = 0; i < 256; i += 1) {
+  const v = i / 255;
+  SRGB_TO_LINEAR[i] = v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+}
+for (let i = 0; i < 4096; i += 1) {
+  const v = i / 4095;
+  const s = v <= 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055;
+  LINEAR_TO_SRGB[i] = Math.max(0, Math.min(255, Math.round(s * 255)));
+}
+
+function linearToSrgbFast(linearVal: number): number {
+  const clamped = Math.max(0, Math.min(1, linearVal));
+  return LINEAR_TO_SRGB[Math.round(clamped * 4095)] ?? 0;
+}
+
 /**
- * Downsamples an RGBA image to a targetWidth x targetHeight grid of RGB pixels
- * using box area-averaging.
+ * Downsamples an RGBA image to a targetWidth x targetHeight grid of RGB pixels.
+ * Uses linear-space gamma correction to prevent dark mud / color distortion,
+ * center-weighted Gaussian falloff to preserve crisp salient features without aliasing,
+ * and micro-contrast + saturation expansion to pop on dark terminal micro-displays.
  */
 export function downsampleRgba(
   source: DecodedImage,
@@ -53,33 +74,61 @@ export function downsampleRgba(
   const { width, height, data } = source;
   const result: RgbPixel[] = [];
 
+  const contrastBoost = 1.18;
+  const saturationBoost = 1.20;
+
   for (let ty = 0; ty < targetHeight; ty += 1) {
-    const yStart = Math.floor((ty * height) / targetHeight);
-    const yEnd = Math.max(yStart + 1, Math.floor(((ty + 1) * height) / targetHeight));
+    const y0 = Math.floor((ty * height) / targetHeight);
+    const y1 = Math.max(y0 + 1, Math.floor(((ty + 1) * height) / targetHeight));
+    const cy = (y0 + y1 - 1) / 2;
+    const ry = Math.max(1, (y1 - y0) / 2);
 
     for (let tx = 0; tx < targetWidth; tx += 1) {
-      const xStart = Math.floor((tx * width) / targetWidth);
-      const xEnd = Math.max(xStart + 1, Math.floor(((tx + 1) * width) / targetWidth));
+      const x0 = Math.floor((tx * width) / targetWidth);
+      const x1 = Math.max(x0 + 1, Math.floor(((tx + 1) * width) / targetWidth));
+      const cx = (x0 + x1 - 1) / 2;
+      const rx = Math.max(1, (x1 - x0) / 2);
 
-      let rSum = 0;
-      let gSum = 0;
-      let bSum = 0;
-      let count = 0;
+      let rLinSum = 0;
+      let gLinSum = 0;
+      let bLinSum = 0;
+      let weightSum = 0;
 
-      for (let y = yStart; y < yEnd; y += 1) {
-        for (let x = xStart; x < xEnd; x += 1) {
+      for (let y = y0; y < y1; y += 1) {
+        const dy = (y - cy) / ry;
+        const dy2 = dy * dy;
+        for (let x = x0; x < x1; x += 1) {
+          const dx = (x - cx) / rx;
+          const weight = Math.exp(-1.8 * (dx * dx + dy2));
           const idx = (y * width + x) * 4;
-          rSum += data[idx] ?? 0;
-          gSum += data[idx + 1] ?? 0;
-          bSum += data[idx + 2] ?? 0;
-          count += 1;
+
+          rLinSum += (SRGB_TO_LINEAR[data[idx] ?? 0] ?? 0) * weight;
+          gLinSum += (SRGB_TO_LINEAR[data[idx + 1] ?? 0] ?? 0) * weight;
+          bLinSum += (SRGB_TO_LINEAR[data[idx + 2] ?? 0] ?? 0) * weight;
+          weightSum += weight;
         }
       }
 
+      const invWeight = 1 / Math.max(1e-5, weightSum);
+      let r = linearToSrgbFast(rLinSum * invWeight) / 255;
+      let g = linearToSrgbFast(gLinSum * invWeight) / 255;
+      let b = linearToSrgbFast(bLinSum * invWeight) / 255;
+
+      // 1. Midtone contrast expansion around 0.5
+      r = (r - 0.5) * contrastBoost + 0.5;
+      g = (g - 0.5) * contrastBoost + 0.5;
+      b = (b - 0.5) * contrastBoost + 0.5;
+
+      // 2. Perceptual saturation boost (Rec. 709 luminance)
+      const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      r = lum + (r - lum) * saturationBoost;
+      g = lum + (g - lum) * saturationBoost;
+      b = lum + (b - lum) * saturationBoost;
+
       result.push({
-        r: Math.round(rSum / Math.max(1, count)),
-        g: Math.round(gSum / Math.max(1, count)),
-        b: Math.round(bSum / Math.max(1, count)),
+        r: Math.max(0, Math.min(255, Math.round(r * 255))),
+        g: Math.max(0, Math.min(255, Math.round(g * 255))),
+        b: Math.max(0, Math.min(255, Math.round(b * 255))),
       });
     }
   }
@@ -156,21 +205,31 @@ export function renderPlaceholderArt(targetSize = DEFAULT_ART_SIZE): string[] {
   return lines;
 }
 
+function cacheKey(url: string, size: number): string {
+  return `${url}::${size}`;
+}
+
 /**
  * Synchronous cache lookup for cover art.
  * Used on the 1-second display extrapolation tick to avoid any overhead.
  */
-export function getCachedCoverArt(url: string | undefined): string[] | undefined {
+export function getCachedCoverArt(
+  url: string | undefined,
+  targetSize = DEFAULT_ART_SIZE,
+): string[] | undefined {
   if (!url) return undefined;
-  return artCache.get(url);
+  return artCache.get(cacheKey(url, targetSize));
 }
 
 /**
- * Returns true if cover art for this URL is already cached.
+ * Returns true if cover art for this URL and resolution is already cached.
  */
-export function hasCachedCoverArt(url: string | undefined): boolean {
+export function hasCachedCoverArt(
+  url: string | undefined,
+  targetSize = DEFAULT_ART_SIZE,
+): boolean {
   if (!url) return false;
-  return artCache.has(url);
+  return artCache.has(cacheKey(url, targetSize));
 }
 
 /**
@@ -184,10 +243,11 @@ export async function loadCoverArt(
 ): Promise<string[] | null> {
   if (!isValidSpotifyArtworkUrl(url)) return null;
 
-  const cached = artCache.get(url);
+  const key = cacheKey(url, targetSize);
+  const cached = artCache.get(key);
   if (cached) return cached;
 
-  const inFlight = inFlightFetches.get(url);
+  const inFlight = inFlightFetches.get(key);
   if (inFlight) return inFlight;
 
   const fetchPromise = (async () => {
@@ -201,7 +261,7 @@ export async function loadCoverArt(
       const buffer = Buffer.from(arrayBuf);
       const lines = renderCoverArtFromJpeg(buffer, targetSize);
       if (lines) {
-        artCache.set(url, lines);
+        artCache.set(key, lines);
         // Evict oldest if cache exceeds max size
         if (artCache.size > MAX_CACHE_SIZE) {
           const oldestKey = artCache.keys().next().value;
@@ -213,11 +273,11 @@ export async function loadCoverArt(
     } catch {
       return null;
     } finally {
-      inFlightFetches.delete(url);
+      inFlightFetches.delete(key);
     }
   })();
 
-  inFlightFetches.set(url, fetchPromise);
+  inFlightFetches.set(key, fetchPromise);
   return fetchPromise;
 }
 

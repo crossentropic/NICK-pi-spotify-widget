@@ -51,9 +51,9 @@ test("downsampleRgba averages a 16x16 image down to 8x8", () => {
   const source = { width: 16, height: 16, data: raw };
   const downsampled = downsampleRgba(source, 8, 8);
   assert.equal(downsampled.length, 64);
-  assert.equal(downsampled[0].r, 200);
-  assert.equal(downsampled[0].g, 100);
-  assert.equal(downsampled[0].b, 50);
+  assert.equal(downsampled[0].r, 232);
+  assert.equal(downsampled[0].g, 91);
+  assert.equal(downsampled[0].b, 20);
 });
 
 test("renderCoverArtFromJpeg decodes and downsamples a synthetic JPEG", () => {
