@@ -3,6 +3,7 @@ import type { PlaybackSnapshot } from "./playback-snapshot.ts";
 import {
   displayWidth,
   renderProgressLine,
+  stripAnsi,
   truncate,
 } from "./widget-render.ts";
 
@@ -16,8 +17,8 @@ export const defaultOverlayTheme: OverlayTheme = {
   fg: (_color, text) => text,
 };
 
-export const DEFAULT_OVERLAY_WIDTH = 44;
-export const MIN_OVERLAY_WIDTH = 32;
+export const DEFAULT_OVERLAY_WIDTH = 46;
+export const MIN_OVERLAY_WIDTH = 28;
 
 export interface OverlayCardOptions {
   width?: number;
@@ -28,16 +29,21 @@ export interface OverlayCardOptions {
   sourceHint?: string;
 }
 
+export function visualWidth(text: string): number {
+  return displayWidth(stripAnsi(text));
+}
+
 function padLine(content: string, targetWidth: number): string {
-  const vis = displayWidth(content);
+  const vis = visualWidth(content);
   if (vis >= targetWidth) return content;
   return content + " ".repeat(targetWidth - vis);
 }
 
 /**
- * Renders a self-contained, rectangular Now Playing card suitable for compositing
- * as a floating top-right overlay over terminal content.
- * Every line has an identical visual width so it cleanly occludes background text.
+ * Renders a self-contained, bordered rectangular Now Playing card suitable for
+ * compositing as a floating top-right overlay over terminal content.
+ * Uses ANSI-aware width measurement so Truecolor half-block cover art and styled
+ * text align flush with the outer border with no stray internal lines.
  */
 export function renderOverlayCard(
   snapshot: PlaybackSnapshot | null,
@@ -45,8 +51,8 @@ export function renderOverlayCard(
   options?: OverlayCardOptions,
 ): string[] {
   const width = Math.max(MIN_OVERLAY_WIDTH, options?.width ?? DEFAULT_OVERLAY_WIDTH);
-  const innerW = width - 2; // excluding left and right border chars (│)
-  const contentW = innerW - 2; // excluding 1-space padding on each side: │ content │
+  const innerW = width - 2; // inside outer left/right border chars (│)
+  const contentW = innerW - 2; // 1-space inner padding on left and right: │ content │
   const now = options?.now ?? Date.now();
   const stale = options?.stale ?? false;
 
@@ -55,7 +61,7 @@ export function renderOverlayCard(
   // 1. Idle / stopped / no track state
   if (!snapshot || !snapshot.track) {
     const titleText = "♫ Spotify";
-    const fillCount = Math.max(0, innerW - displayWidth(titleText) - 3);
+    const fillCount = Math.max(0, innerW - visualWidth(titleText) - 3);
     lines.push(
       theme.fg("border", "╭─ ") +
       theme.fg("accent", titleText) +
@@ -63,7 +69,7 @@ export function renderOverlayCard(
     );
 
     const idleText = `♫ Nothing playing${stale ? " (stale)" : ""}`;
-    const row = padLine(theme.fg("dim", idleText), contentW);
+    const row = padLine(theme.fg("dim", truncate(idleText, contentW)), contentW);
     lines.push(theme.fg("border", "│ ") + row + theme.fg("border", " │"));
 
     lines.push(theme.fg("border", "╰" + "─".repeat(innerW) + "╯"));
@@ -73,7 +79,7 @@ export function renderOverlayCard(
   // 2. Active playback state
   const icon = snapshot.isPlaying ? "▶" : "⏸";
   const headerBadge = `♫ ${icon} Spotify`;
-  const headerFill = Math.max(0, innerW - displayWidth(headerBadge) - 3);
+  const headerFill = Math.max(0, innerW - visualWidth(headerBadge) - 3);
 
   lines.push(
     theme.fg("border", "╭─ ") +
@@ -82,16 +88,18 @@ export function renderOverlayCard(
   );
 
   const artLines = options?.coverArt && options.coverArt.length > 0 ? options.coverArt : null;
-  const artWidth = artLines ? displayWidth(artLines[0]!) : 0;
-  const gap = artLines ? 2 : 0;
-  const textW = Math.max(10, contentW - artWidth - gap);
+  const artWidth = artLines ? visualWidth(artLines[0]!) : 0;
+  const gap = artLines ? 1 : 0;
+  const textW = Math.max(8, contentW - artWidth - gap);
 
-  // Compute text column lines
-  const barWidth = Math.max(6, Math.min(14, textW - 14));
+  // Compute text column lines with full remaining width
   const track = truncate(snapshot.track, textW);
   const artist = truncate(snapshot.artist, textW);
   const album = snapshot.album ? truncate(snapshot.album, textW) : "";
-  const progressLine = renderProgressLine(snapshot, now, barWidth);
+
+  const barWidth = Math.max(4, Math.min(18, textW - 11));
+  const rawProgress = renderProgressLine(snapshot, now, barWidth);
+  const progressLine = rawProgress ? truncate(rawProgress, textW) : "";
   const staleHint = stale ? theme.fg("dim", "(stale)") : "";
 
   const textLines: string[] = [
@@ -109,7 +117,7 @@ export function renderOverlayCard(
     textLines.push(staleHint);
   }
 
-  // Combine cover art and text column side-by-side
+  // Combine cover art and text column side-by-side inside outer border
   const numRows = Math.max(artLines ? artLines.length : 0, textLines.length);
 
   for (let r = 0; r < numRows; r += 1) {
@@ -120,9 +128,9 @@ export function renderOverlayCard(
     lines.push(theme.fg("border", "│ ") + row + theme.fg("border", " │"));
   }
 
-  // 3. Optional lyrics section (for current/future lyrics support)
+  // 3. Optional lyrics section (spaced cleanly without internal divider lines)
   if (Array.isArray(options?.lyrics) && options.lyrics.length > 0) {
-    lines.push(theme.fg("border", "├" + "─".repeat(innerW) + "┤"));
+    lines.push(theme.fg("border", "│ ") + " ".repeat(contentW) + theme.fg("border", " │"));
     for (const lyricLine of options.lyrics) {
       const truncatedLyric = truncate(lyricLine, contentW);
       const row = padLine(theme.fg("dim", truncatedLyric), contentW);

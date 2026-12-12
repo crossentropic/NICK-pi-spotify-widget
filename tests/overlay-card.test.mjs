@@ -4,16 +4,32 @@ import test from "node:test";
 const {
   renderOverlayCard,
   SpotifyOverlayComponent,
+  visualWidth,
   DEFAULT_OVERLAY_WIDTH,
 } = await import("../lib/overlay-card.ts");
 
-const { displayWidth, stripAnsi } = await import("../lib/widget-render.ts");
+const { rgbToHalfBlockLines } = await import("../lib/cover-art.ts");
+const { stripAnsi } = await import("../lib/widget-render.ts");
 
 const mockTheme = {
   fg: (_color, text) => text,
 };
 
-test("renderOverlayCard formats idle state with uniform width", () => {
+const ansiTheme = {
+  fg: (color, text) => {
+    const codes = {
+      accent: "36",
+      dim: "2",
+      muted: "90",
+      success: "32",
+      error: "31",
+      border: "34",
+    };
+    return `\x1b[${codes[color] ?? "0"}m${text}\x1b[0m`;
+  },
+};
+
+test("renderOverlayCard formats idle state with outer border and uniform width", () => {
   const width = 42;
   const lines = renderOverlayCard(null, mockTheme, { width });
   assert.equal(lines.length, 3);
@@ -22,18 +38,21 @@ test("renderOverlayCard formats idle state with uniform width", () => {
   assert.match(lines[2], /^╰─+╯$/);
 
   for (const line of lines) {
-    assert.equal(displayWidth(line), width, `every line must be exactly width ${width}`);
+    assert.equal(visualWidth(line), width, `every line must be exactly width ${width}`);
   }
 });
 
-test("renderOverlayCard formats active playback with cover art side-by-side", () => {
-  const width = 44;
-  const mockArt = [
-    "ART_ROW_0",
-    "ART_ROW_1",
-    "ART_ROW_2",
-    "ART_ROW_3",
-  ];
+test("renderOverlayCard allocates full text width and aligns border with Truecolor ANSI cover art", () => {
+  const width = 46;
+  // Build real 12x12 Truecolor half-block art (6 lines, 12 visible columns each, ~450 ANSI bytes per line)
+  const pixels = Array.from({ length: 12 * 12 }, (_, i) => ({
+    r: (i * 7) % 256,
+    g: (i * 13) % 256,
+    b: (i * 19) % 256,
+  }));
+  const ansiArt = rgbToHalfBlockLines(pixels, 12, 12);
+  assert.equal(ansiArt.length, 6);
+  assert.equal(visualWidth(ansiArt[0]), 12);
 
   const snapshot = {
     track: "Bohemian Rhapsody",
@@ -45,26 +64,34 @@ test("renderOverlayCard formats active playback with cover art side-by-side", ()
     fetchedAt: 1_700_000_000_000,
   };
 
-  const lines = renderOverlayCard(snapshot, mockTheme, {
+  const lines = renderOverlayCard(snapshot, ansiTheme, {
     width,
-    coverArt: mockArt,
+    coverArt: ansiArt,
     now: 1_700_000_000_000,
   });
 
-  assert.equal(lines.length, 6); // 1 top + 4 content + 1 bottom
-  assert.match(lines[0], /^╭─ ♫ ▶ Spotify ─+╮$/);
-  assert.match(lines[1], /ART_ROW_0  Bohemian Rhapsody/);
-  assert.match(lines[2], /ART_ROW_1  Queen/);
-  assert.match(lines[3], /ART_ROW_2  A Night at the Opera/);
-  assert.match(lines[4], /ART_ROW_3  2:00 .* 5:55/);
-  assert.match(lines[5], /^╰─+╯$/);
+  // 1 top border + 6 content rows (matching 12x12 art height) + 1 bottom border = 8 lines
+  assert.equal(lines.length, 8);
+
+  const plain = lines.map(stripAnsi);
+  assert.match(plain[0], /^╭─ ♫ ▶ Spotify ─+╮$/);
+  // Track, artist, and album must NOT be truncated when they fit in the 29-col text area!
+  assert.match(plain[1], /^│ ▀{12} Bohemian Rhapsody +│$/);
+  assert.match(plain[2], /^│ ▀{12} Queen +│$/);
+  assert.match(plain[3], /^│ ▀{12} A Night at the Opera +│$/);
+  assert.match(plain[4], /^│ ▀{12} 2:00 .* 5:55 +│$/);
+  // Rows beneath timestamp still align flush to the outer right border
+  assert.match(plain[5], /^│ ▀{12} +│$/);
+  assert.match(plain[6], /^│ ▀{12} +│$/);
+  assert.match(plain[7], /^╰─+╯$/);
 
   for (let i = 0; i < lines.length; i += 1) {
-    assert.equal(displayWidth(lines[i]), width, `line ${i} visual width must equal ${width}`);
+    assert.equal(visualWidth(lines[i]), width, `line ${i} visual width must equal ${width}`);
+    assert.equal(plain[i].length, width, `stripped line ${i} length must equal ${width}`);
   }
 });
 
-test("renderOverlayCard formats optional lyrics with divider", () => {
+test("renderOverlayCard formats optional lyrics cleanly without internal divider lines", () => {
   const width = 40;
   const snapshot = {
     track: "Imagine",
@@ -86,14 +113,14 @@ test("renderOverlayCard formats optional lyrics with divider", () => {
     now: 1_700_000_000_000,
   });
 
-  // Top + 2 track info + divider + 2 lyrics + bottom = 7 lines
-  assert.ok(lines.length >= 6);
-  const dividerIdx = lines.findIndex((l) => l.startsWith("├"));
-  assert.ok(dividerIdx > 0, "should have a lyrics divider");
-  assert.match(lines[dividerIdx + 1], /Imagine there's no heaven/);
+  // 1 top + 3 track info + 1 blank spacer + 2 lyrics + 1 bottom = 8 lines
+  assert.equal(lines.length, 8);
+  assert.ok(!lines.some((l) => l.includes("├")), "must not draw internal divider lines");
+  assert.match(lines[4], /^│ +│$/);
+  assert.match(lines[5], /^│ Imagine there's no heaven +│$/);
 
   for (const line of lines) {
-    assert.equal(displayWidth(line), width);
+    assert.equal(visualWidth(line), width);
   }
 });
 
