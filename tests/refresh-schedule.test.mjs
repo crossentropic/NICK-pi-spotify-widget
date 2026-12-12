@@ -2,15 +2,20 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 const {
+  clampPollIntervalMs,
   computeRefreshDelayMs,
   computeBackoffDelayMs,
+  parsePollIntervalArg,
   shouldRefreshAtTrackEnd,
   hasTrackChanged,
   needsDisplayProgressUpdate,
   remainingMs,
+  MIN_POLL_PLAYING_MS,
+  MAX_POLL_PLAYING_MS,
   POLL_IDLE_MS,
   POLL_PAUSED_MS,
   POLL_PLAYING_MS,
+  POLL_PRESETS_MS,
   POLL_NEAR_END_MS,
 } = await import("../lib/refresh-schedule.ts");
 
@@ -115,4 +120,32 @@ test("needsDisplayProgressUpdate skips snapshots without changing progress", () 
   assert.equal(needsDisplayProgressUpdate({ ...baseSnapshot, progressMs: undefined }), false);
   assert.equal(needsDisplayProgressUpdate({ ...baseSnapshot, progressMs: Number.NaN }), false);
   assert.equal(needsDisplayProgressUpdate(baseSnapshot), true);
+});
+
+test("parsePollIntervalArg accepts presets, seconds, and milliseconds with clamping", () => {
+  assert.equal(parsePollIntervalArg("fast"), POLL_PRESETS_MS.fast);
+  assert.equal(parsePollIntervalArg("normal"), POLL_PRESETS_MS.normal);
+  assert.equal(parsePollIntervalArg("relaxed"), POLL_PRESETS_MS.relaxed);
+  assert.equal(parsePollIntervalArg("2s"), 2_000);
+  assert.equal(parsePollIntervalArg("1.5s"), 1_500);
+  assert.equal(parsePollIntervalArg("2500"), 2_500);
+  assert.equal(parsePollIntervalArg("2500ms"), 2_500);
+  assert.equal(parsePollIntervalArg("200"), MIN_POLL_PLAYING_MS);
+  assert.equal(parsePollIntervalArg("60s"), MAX_POLL_PLAYING_MS);
+  assert.equal(parsePollIntervalArg("bogus"), null);
+  assert.equal(parsePollIntervalArg("0"), null);
+  assert.equal(parsePollIntervalArg("-500"), null);
+});
+
+test("computeRefreshDelayMs honours custom playing poll interval", () => {
+  const now = baseSnapshot.fetchedAt;
+  assert.equal(computeRefreshDelayMs(baseSnapshot, now, 2_000), 2_000);
+  assert.equal(computeRefreshDelayMs(baseSnapshot, now, 1_000), 1_000);
+  // Clamps out-of-range values
+  assert.equal(clampPollIntervalMs(250), MIN_POLL_PLAYING_MS);
+  assert.equal(clampPollIntervalMs(99_999), MAX_POLL_PLAYING_MS);
+  // Near-end does not slow down an even faster custom poll interval
+  const nearEnd = { ...baseSnapshot, progressMs: 57_000, fetchedAt: now };
+  assert.equal(computeRefreshDelayMs(nearEnd, now, 1_000), 1_000);
+  assert.equal(computeRefreshDelayMs(nearEnd, now, 3_000), POLL_NEAR_END_MS);
 });

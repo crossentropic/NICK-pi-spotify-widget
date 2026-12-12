@@ -1,6 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getAgentDir, removalErrorText, type CredentialRemovalResult } from "./auth-store.ts";
+import { clampPollIntervalMs, parsePollIntervalArg, POLL_PLAYING_MS } from "./refresh-schedule.ts";
 
 export const BUNDLED_CLIENT_ID = "";
 export const SPOTIFY_DASHBOARD_URL = "https://developer.spotify.com/dashboard";
@@ -32,7 +33,8 @@ export const WIDGET_ID = "pi-spotify-widget";
 export type ClientIdSource = "environment" | "stored" | "bundled" | "missing";
 
 export interface SpotifyClientConfigRecord {
-  clientId: string;
+  clientId?: string;
+  pollIntervalMs?: number;
   updatedAt: string;
 }
 
@@ -48,23 +50,24 @@ function ensureAgentDir(): void {
   }
 }
 
-export function loadStoredClientId(): string | undefined {
+function readConfigRecord(): Partial<SpotifyClientConfigRecord> {
   const file = getConfigFilePath();
   try {
-    if (!existsSync(file)) return undefined;
-    const parsed = JSON.parse(readFileSync(file, "utf-8")) as Partial<SpotifyClientConfigRecord>;
-    const trimmed = typeof parsed.clientId === "string" ? parsed.clientId.trim() : "";
-    return trimmed || undefined;
+    if (!existsSync(file)) return {};
+    const parsed = JSON.parse(readFileSync(file, "utf-8"));
+    return parsed && typeof parsed === "object" ? (parsed as Partial<SpotifyClientConfigRecord>) : {};
   } catch {
-    return undefined;
+    return {};
   }
 }
 
-export function saveStoredClientId(clientId: string): void {
+function writeConfigRecord(patch: Partial<SpotifyClientConfigRecord>): void {
   ensureAgentDir();
   const file = getConfigFilePath();
+  const existing = readConfigRecord();
   const record: SpotifyClientConfigRecord = {
-    clientId: clientId.trim(),
+    ...existing,
+    ...patch,
     updatedAt: new Date().toISOString(),
   };
   writeFileSync(file, JSON.stringify(record, null, 2), "utf-8");
@@ -73,6 +76,41 @@ export function saveStoredClientId(clientId: string): void {
   } catch {
     // ignore chmod errors on platforms without POSIX modes
   }
+}
+
+export function loadStoredClientId(): string | undefined {
+  const parsed = readConfigRecord();
+  const trimmed = typeof parsed.clientId === "string" ? parsed.clientId.trim() : "";
+  return trimmed || undefined;
+}
+
+export function saveStoredClientId(clientId: string): void {
+  writeConfigRecord({ clientId: clientId.trim() });
+}
+
+export function loadStoredPollIntervalMs(): number | undefined {
+  const parsed = readConfigRecord();
+  if (typeof parsed.pollIntervalMs !== "number" || !Number.isFinite(parsed.pollIntervalMs)) {
+    return undefined;
+  }
+  return clampPollIntervalMs(parsed.pollIntervalMs);
+}
+
+export function saveStoredPollIntervalMs(ms: number): number {
+  const clamped = clampPollIntervalMs(ms);
+  writeConfigRecord({ pollIntervalMs: clamped });
+  return clamped;
+}
+
+export function resolvePollIntervalMs(env: NodeJS.ProcessEnv = process.env): number {
+  const envRaw = env.PI_SPOTIFY_POLL_MS?.trim();
+  if (envRaw) {
+    const parsed = parsePollIntervalArg(envRaw);
+    if (parsed !== null) return parsed;
+  }
+  const stored = loadStoredPollIntervalMs();
+  if (stored !== undefined) return stored;
+  return POLL_PLAYING_MS;
 }
 
 export function clearStoredClientId(

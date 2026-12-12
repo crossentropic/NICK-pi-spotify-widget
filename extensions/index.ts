@@ -32,13 +32,17 @@ import {
   computeBackoffDelayMs,
   computeRefreshDelayMs,
   needsDisplayProgressUpdate,
+  parsePollIntervalArg,
+  POLL_PRESETS_MS,
   shouldRefreshAtTrackEnd,
   hasTrackChanged,
 } from "../lib/refresh-schedule.ts";
 import {
   REDIRECT_URI,
   resolveClientId,
+  resolvePollIntervalMs,
   saveStoredClientId,
+  saveStoredPollIntervalMs,
   SPOTIFY_DASHBOARD_URL,
   WIDGET_ID,
 } from "../lib/spotify-config.ts";
@@ -82,6 +86,7 @@ const COMMANDS = [
   ["help", "show playback command list for AI/user"],
   ["share", "open X compose with now playing (soccer-widget style)"],
   ["play-uri", "play a Spotify track URL or URI"],
+  ["poll", "show or set active polling interval (fast, normal, relaxed, or 1000-15000ms)"],
 ] as const;
 
 const DISPLAY_TICK_MS = 1000;
@@ -94,6 +99,7 @@ let lastSnapshotStale = false;
 let lastTrackEndFetchAt = 0;
 let rateLimitBackoffUntilMs = 0;
 let widgetCtx: WidgetCtx | null = null;
+let currentPollIntervalMs = resolvePollIntervalMs();
 
 function clearRefreshTimer(): void {
   if (refreshTimer) {
@@ -227,7 +233,7 @@ async function refreshWidget(setWidget: SetWidget, theme: Theme): Promise<void> 
       const now = Date.now();
       noteRateLimitBackoff(error.retryAfterMs, now);
       scheduleNextRefresh(Math.max(
-        computeRefreshDelayMs(lastSnapshot, now),
+        computeRefreshDelayMs(lastSnapshot, now, currentPollIntervalMs),
         computeBackoffDelayMs(rateLimitBackoffUntilMs, now),
       ));
     }
@@ -248,7 +254,7 @@ function scheduleNextRefresh(delayOverrideMs?: number): void {
   if (!widgetCtx) return;
   const now = Date.now();
   const delay = Math.max(
-    delayOverrideMs ?? computeRefreshDelayMs(lastSnapshot, now),
+    delayOverrideMs ?? computeRefreshDelayMs(lastSnapshot, now, currentPollIntervalMs),
     computeBackoffDelayMs(rateLimitBackoffUntilMs, now),
   );
   const run = () => {
@@ -291,6 +297,7 @@ function resetDisplayTimer(ctx: WidgetCtx): void {
 
 function bindWidgetContext(ctx: WidgetCtx): void {
   widgetCtx = ctx;
+  currentPollIntervalMs = resolvePollIntervalMs();
   scheduleNextRefresh();
   resetDisplayTimer(ctx);
 }
@@ -412,6 +419,30 @@ async function handleSpotifyCommand(pi: ExtensionAPI, args: string, ctx: WidgetC
     } catch (error) {
       showText(ctx, error instanceof Error ? error.message : String(error), "warning");
     }
+    return;
+  }
+
+  if (command === "poll") {
+    const arg = trimmed.slice(command.length).trim();
+    if (!arg) {
+      showText(
+        ctx,
+        `Spotify active poll interval: ${currentPollIntervalMs}ms. Presets: fast (${POLL_PRESETS_MS.fast}ms), normal (${POLL_PRESETS_MS.normal}ms), relaxed (${POLL_PRESETS_MS.relaxed}ms), or custom 1000–15000ms (e.g. /spotify:poll 2s).`,
+      );
+      return;
+    }
+    const parsed = parsePollIntervalArg(arg);
+    if (parsed === null) {
+      showText(
+        ctx,
+        "Usage: /spotify:poll <fast|normal|relaxed|1000-15000ms|1s-15s>",
+        "warning",
+      );
+      return;
+    }
+    currentPollIntervalMs = saveStoredPollIntervalMs(parsed);
+    scheduleNextRefresh();
+    showText(ctx, `Spotify active poll interval set to ${currentPollIntervalMs}ms.`);
     return;
   }
 
