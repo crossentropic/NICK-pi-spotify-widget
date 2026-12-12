@@ -44,6 +44,11 @@ import {
 } from "../lib/spotify-config.ts";
 import { openSpotifySharePost } from "../lib/x-share.ts";
 import {
+  getCachedCoverArt,
+  hasCachedCoverArt,
+  loadCoverArt,
+} from "../lib/cover-art.ts";
+import {
   renderError,
   renderIdle,
   renderNoAuth,
@@ -186,7 +191,15 @@ function applySnapshotToWidget(setWidget: SetWidget, theme: Theme, snapshot: Pla
     setWidget(WIDGET_ID, renderIdle(idle, theme, { stale }));
     return;
   }
-  setWidget(WIDGET_ID, renderSnapshot(snapshot, theme, { stale }));
+  const coverArt = snapshot.coverUrl ? getCachedCoverArt(snapshot.coverUrl) : undefined;
+  if (snapshot.coverUrl && !hasCachedCoverArt(snapshot.coverUrl)) {
+    void loadCoverArt(snapshot.coverUrl).then((art) => {
+      if (art && widgetCtx && lastSnapshot?.coverUrl === snapshot.coverUrl) {
+        applySnapshotToWidget((id, lines) => widgetCtx!.ui.setWidget(id, lines), widgetCtx.ui.theme, lastSnapshot, lastSnapshotStale);
+      }
+    });
+  }
+  setWidget(WIDGET_ID, renderSnapshot(snapshot, theme, { stale, coverArt }));
 }
 
 async function refreshWidget(setWidget: SetWidget, theme: Theme): Promise<void> {
@@ -259,7 +272,8 @@ function resetDisplayTimer(ctx: WidgetCtx): void {
     if (!lastSnapshot) return;
     if (needsDisplayProgressUpdate(lastSnapshot)) {
       try {
-        ctx.ui.setWidget(WIDGET_ID, renderSnapshot(lastSnapshot, ctx.ui.theme, { stale: lastSnapshotStale }));
+        const coverArt = lastSnapshot.coverUrl ? getCachedCoverArt(lastSnapshot.coverUrl) : undefined;
+        ctx.ui.setWidget(WIDGET_ID, renderSnapshot(lastSnapshot, ctx.ui.theme, { stale: lastSnapshotStale, coverArt }));
       } catch (error) {
         if (isStaleContextError(error)) clearDisplayTimer();
       }

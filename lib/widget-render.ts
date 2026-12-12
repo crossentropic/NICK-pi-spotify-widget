@@ -183,10 +183,45 @@ export function renderIdle(snapshot: PlaybackSnapshot | null, theme: Theme = def
   return [theme.fg("dim", `♫ Nothing playing${stale ? " (stale)" : ""}`)];
 }
 
-export function renderSnapshot(snapshot: PlaybackSnapshot, theme: Theme = defaultTheme, options?: { stale?: boolean; now?: number }): string[] {
+export function stripAnsi(text: string): string {
+  return text.replace(/\x1b\[[0-9;]*m/g, "");
+}
+
+export function renderSnapshot(
+  snapshot: PlaybackSnapshot,
+  theme: Theme = defaultTheme,
+  options?: {
+    stale?: boolean;
+    now?: number;
+    coverArt?: string[];
+  },
+): string[] {
   const now = options?.now ?? Date.now();
   const stale = options?.stale ?? false;
   const icon = snapshot.isPlaying ? "▶" : "⏸";
+  const coverArt = options?.coverArt;
+
+  // If cover art is available, render horizontal card
+  if (Array.isArray(coverArt) && coverArt.length > 0) {
+    const track = truncate(snapshot.track, MAX_META_COLUMNS);
+    const artist = truncate(snapshot.artist, MAX_META_COLUMNS);
+    const progressLine = renderProgressLine(snapshot, now);
+    const albumText = snapshot.album ? truncate(snapshot.album, MAX_META_COLUMNS) : "";
+
+    const textLines = [
+      theme.fg("accent", `♫ ${icon} ${track}${staleHint(stale, theme)}`),
+      theme.fg("muted", artist),
+      progressLine ? theme.fg("muted", progressLine) : "",
+      albumText ? theme.fg("dim", albumText) : (stale ? theme.fg("dim", "(stale)") : ""),
+    ];
+
+    return coverArt.map((artLine, idx) => {
+      const text = textLines[idx] ?? "";
+      return text ? `${artLine}  ${text}` : artLine;
+    });
+  }
+
+  // Classic 2-line layout (no cover art)
   const meta = truncate(`${snapshot.track} — ${snapshot.artist}`, MAX_META_COLUMNS);
   const progressLine = renderProgressLine(snapshot, now);
 
@@ -194,6 +229,7 @@ export function renderSnapshot(snapshot: PlaybackSnapshot, theme: Theme = defaul
   if (progressLine) {
     lines.push(theme.fg("muted", progressLine));
   }
+
   return lines;
 }
 
@@ -208,5 +244,6 @@ export const __testing = {
   formatClock,
   renderProgressLine,
   renderSeekBar,
+  stripAnsi,
   truncate,
 };
