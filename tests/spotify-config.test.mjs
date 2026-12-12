@@ -97,3 +97,31 @@ test("clearStoredClientId attempts the delete even when the file is not visible"
     assert.equal(result.error, "EACCES");
   });
 });
+
+test("display variant round-trip and resolve precedence", async () => {
+  await withConfigEnv(async ({
+    parseDisplayVariant,
+    resolveDisplayVariant,
+    loadStoredDisplayVariant,
+    saveStoredDisplayVariant,
+  }) => {
+    assert.equal(parseDisplayVariant("overlay"), "overlay");
+    assert.equal(parseDisplayVariant("DOCK"), "dock");
+    assert.equal(parseDisplayVariant("Both"), "both");
+    assert.equal(parseDisplayVariant("off"), "off");
+    assert.equal(parseDisplayVariant("invalid"), null);
+
+    // Default is "both"
+    assert.equal(resolveDisplayVariant({}), "both");
+
+    // Stored config round-trip
+    assert.equal(loadStoredDisplayVariant(), undefined);
+    saveStoredDisplayVariant("overlay");
+    assert.equal(loadStoredDisplayVariant(), "overlay");
+    assert.equal(resolveDisplayVariant({}), "overlay");
+
+    // Environment variable override
+    assert.equal(resolveDisplayVariant({ PI_SPOTIFY_DISPLAY: "dock" }), "dock");
+    assert.equal(resolveDisplayVariant({ PI_SPOTIFY_DISPLAY: "off" }), "off");
+  });
+});

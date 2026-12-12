@@ -3,6 +3,7 @@
  */
 
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import type { OverlayHandle } from "@earendil-works/pi-tui";
 import { getAuthFilePath, isConfigured } from "../lib/auth-store.ts";
 import {
   formatSecretSafeStatus,
@@ -38,13 +39,18 @@ import {
   hasTrackChanged,
 } from "../lib/refresh-schedule.ts";
 import {
+  type DisplayVariant,
+  DISPLAY_VARIANTS,
+  parseDisplayVariant,
   type PlaybackSource,
   parsePlaybackSource,
   REDIRECT_URI,
   resolveClientId,
+  resolveDisplayVariant,
   resolvePlaybackSource,
   resolvePollIntervalMs,
   saveStoredClientId,
+  saveStoredDisplayVariant,
   saveStoredPlaybackSource,
   saveStoredPollIntervalMs,
   SPOTIFY_DASHBOARD_URL,
@@ -64,6 +70,10 @@ import {
   renderNoAuth,
   renderSnapshot,
 } from "../lib/widget-render.ts";
+import {
+  SpotifyOverlayComponent,
+  DEFAULT_OVERLAY_WIDTH,
+} from "../lib/overlay-card.ts";
 
 type SetWidget = (id: string, lines: string[] | undefined) => void;
 type Theme = {
@@ -77,6 +87,10 @@ type WidgetCtx = {
     setWidget: SetWidget;
     setStatus: (key: string, text: string | undefined) => void;
     theme: Theme;
+    custom?: (
+      factory: (tui: any, theme: any, keybindings: any, done: () => void) => any,
+      options?: any,
+    ) => Promise<any>;
   };
 };
 
@@ -95,6 +109,7 @@ const COMMANDS = [
   ["poll", "show or set active polling interval (fast, normal, relaxed, or 1000-15000ms)"],
   ["source", "cycle or set playback source (api, macos, auto)"],
   ["res", "cycle or set album cover resolution (8, 12, 16, 20, or custom 6-32)"],
+  ["display", "cycle or set playback display mode (overlay, dock, both, off)"],
 ] as const;
 
 export const RESOLUTIONS = [8, 12, 16, 20] as const;
@@ -113,8 +128,70 @@ let rateLimitBackoffUntilMs = 0;
 let widgetCtx: WidgetCtx | null = null;
 let currentPollIntervalMs = resolvePollIntervalMs();
 let currentPlaybackSource: PlaybackSource = resolvePlaybackSource();
+let currentDisplayVariant: DisplayVariant = resolveDisplayVariant();
 let macosBridgeDisabledForSession = false;
 let lastRefreshUsedLocalBridge = false;
+
+let overlayHandle: OverlayHandle | null = null;
+let overlayDone: (() => void) | null = null;
+let overlayComponent: SpotifyOverlayComponent | null = null;
+
+function isOverlayEnabled(): boolean {
+  return currentDisplayVariant === "overlay" || currentDisplayVariant === "both";
+}
+
+function isDockEnabled(): boolean {
+  return currentDisplayVariant === "dock" || currentDisplayVariant === "both";
+}
+
+function startOverlayIfNeeded(ctx: WidgetCtx): void {
+  if (typeof ctx.ui.custom !== "function" || overlayComponent) return;
+  overlayComponent = new SpotifyOverlayComponent(ctx.ui.theme, DEFAULT_OVERLAY_WIDTH);
+  void ctx.ui.custom(
+    (tui: any, theme: any, _keybindings: any, done: () => void) => {
+      overlayDone = done;
+      if (overlayComponent) {
+        overlayComponent.setTui(tui);
+        overlayComponent.setTheme(theme);
+      }
+      return overlayComponent!;
+    },
+    {
+      overlay: true,
+      overlayOptions: () => ({
+        width: DEFAULT_OVERLAY_WIDTH,
+        anchor: "top-right",
+        nonCapturing: true,
+        margin: { top: 0, right: 1 },
+        visible: (w: number, h: number) =>
+          w >= 80 && h >= 14 && isOverlayEnabled(),
+      }),
+      onHandle: (handle: OverlayHandle) => {
+        overlayHandle = handle;
+        if (!isOverlayEnabled()) {
+          handle.setHidden(true);
+        }
+      },
+    },
+  ).catch(() => {
+    overlayComponent = null;
+    overlayHandle = null;
+    overlayDone = null;
+  });
+}
+
+function stopOverlay(): void {
+  if (overlayDone) {
+    try {
+      overlayDone();
+    } catch {
+      // ignore
+    }
+    overlayDone = null;
+  }
+  overlayHandle = null;
+  overlayComponent = null;
+}
 
 function clearRefreshTimer(): void {
   if (refreshTimer) {
@@ -133,6 +210,7 @@ function clearDisplayTimer(): void {
 function clearAllTimers(): void {
   clearRefreshTimer();
   clearDisplayTimer();
+  stopOverlay();
   widgetCtx = null;
 }
 
@@ -207,13 +285,8 @@ async function ensureClientIdForLogin(ctx: ExtensionCommandContext): Promise<str
 }
 
 function applySnapshotToWidget(setWidget: SetWidget, theme: Theme, snapshot: PlaybackSnapshot | null, stale = false): void {
-  if (!snapshot?.track) {
-    const idle: PlaybackSnapshot = snapshot ?? { track: "", artist: "", isPlaying: false, fetchedAt: Date.now() };
-    setWidget(WIDGET_ID, renderIdle(idle, theme, { stale }));
-    return;
-  }
-  const cachedArt = snapshot.coverUrl ? getCachedCoverArt(snapshot.coverUrl, currentArtResolution) : undefined;
-  if (snapshot.coverUrl && !hasCachedCoverArt(snapshot.coverUrl, currentArtResolution)) {
+  const cachedArt = snapshot?.coverUrl ? getCachedCoverArt(snapshot.coverUrl, currentArtResolution) : undefined;
+  if (snapshot?.coverUrl && !hasCachedCoverArt(snapshot.coverUrl, currentArtResolution)) {
     void loadCoverArt(snapshot.coverUrl, currentArtResolution).then((art) => {
       if (art && widgetCtx && lastSnapshot?.coverUrl === snapshot.coverUrl) {
         applySnapshotToWidget((id, lines) => widgetCtx!.ui.setWidget(id, lines), widgetCtx.ui.theme, lastSnapshot, lastSnapshotStale);
@@ -221,8 +294,27 @@ function applySnapshotToWidget(setWidget: SetWidget, theme: Theme, snapshot: Pla
     });
   }
   // While cover art loads in background, render placeholder immediately so metadata updates with 0ms delay
-  const coverArt = cachedArt ?? (snapshot.coverUrl ? renderPlaceholderArt(currentArtResolution) : undefined);
-  setWidget(WIDGET_ID, renderSnapshot(snapshot, theme, { stale, coverArt }));
+  const coverArt = cachedArt ?? (snapshot?.coverUrl ? renderPlaceholderArt(currentArtResolution) : undefined);
+
+  // Update floating top-right overlay if active
+  if (overlayComponent) {
+    overlayComponent.update(snapshot, { stale, coverArt });
+    if (overlayHandle) {
+      overlayHandle.setHidden(!isOverlayEnabled());
+    }
+  }
+
+  // Update dock widget if enabled, otherwise clear it
+  if (isDockEnabled()) {
+    if (!snapshot?.track) {
+      const idle: PlaybackSnapshot = snapshot ?? { track: "", artist: "", isPlaying: false, fetchedAt: Date.now() };
+      setWidget(WIDGET_ID, renderIdle(idle, theme, { stale }));
+    } else {
+      setWidget(WIDGET_ID, renderSnapshot(snapshot, theme, { stale, coverArt }));
+    }
+  } else {
+    setWidget(WIDGET_ID, undefined);
+  }
 }
 
 async function refreshWidget(setWidget: SetWidget, theme: Theme): Promise<void> {
@@ -324,7 +416,14 @@ function resetDisplayTimer(ctx: WidgetCtx): void {
       try {
         const cachedArt = lastSnapshot.coverUrl ? getCachedCoverArt(lastSnapshot.coverUrl, currentArtResolution) : undefined;
         const coverArt = cachedArt ?? (lastSnapshot.coverUrl ? renderPlaceholderArt(currentArtResolution) : undefined);
-        ctx.ui.setWidget(WIDGET_ID, renderSnapshot(lastSnapshot, ctx.ui.theme, { stale: lastSnapshotStale, coverArt }));
+        if (overlayComponent) {
+          overlayComponent.update(lastSnapshot, { stale: lastSnapshotStale, coverArt });
+        }
+        if (isDockEnabled()) {
+          ctx.ui.setWidget(WIDGET_ID, renderSnapshot(lastSnapshot, ctx.ui.theme, { stale: lastSnapshotStale, coverArt }));
+        } else {
+          ctx.ui.setWidget(WIDGET_ID, undefined);
+        }
       } catch (error) {
         if (isStaleContextError(error)) clearDisplayTimer();
       }
@@ -344,8 +443,10 @@ function bindWidgetContext(ctx: WidgetCtx): void {
   widgetCtx = ctx;
   currentPollIntervalMs = resolvePollIntervalMs();
   currentPlaybackSource = resolvePlaybackSource();
+  currentDisplayVariant = resolveDisplayVariant();
   macosBridgeDisabledForSession = false;
   lastRefreshUsedLocalBridge = false;
+  startOverlayIfNeeded(ctx);
   scheduleNextRefresh();
   resetDisplayTimer(ctx);
 }
@@ -541,6 +642,31 @@ async function handleSpotifyCommand(pi: ExtensionAPI, args: string, ctx: WidgetC
     return;
   }
 
+  if (command === "display" || command === "layout" || command === "box") {
+    const arg = trimmed.slice(command.length).trim().toLowerCase();
+    let targetVariant: DisplayVariant;
+    if (!arg) {
+      const idx = DISPLAY_VARIANTS.indexOf(currentDisplayVariant);
+      targetVariant = DISPLAY_VARIANTS[(idx + 1) % DISPLAY_VARIANTS.length]!;
+    } else {
+      const parsed = parseDisplayVariant(arg);
+      if (!parsed) {
+        showText(ctx, "Usage: /spotify:display [overlay|dock|both|off]", "warning");
+        return;
+      }
+      targetVariant = parsed;
+    }
+    currentDisplayVariant = saveStoredDisplayVariant(targetVariant);
+    if (widgetCtx) {
+      startOverlayIfNeeded(widgetCtx);
+      if (lastSnapshot) {
+        applySnapshotToWidget((id, lines) => widgetCtx!.ui.setWidget(id, lines), widgetCtx.ui.theme, lastSnapshot, lastSnapshotStale);
+      }
+    }
+    showText(ctx, `Spotify display mode set to: ${currentDisplayVariant}.`);
+    return;
+  }
+
   if (command === "play-uri" || command === "playuri") {
     try {
       const uriArg = trimmed.slice(command.length).trim();
@@ -585,8 +711,10 @@ export const __testing = {
     rateLimitBackoffUntilMs = 0;
     currentPollIntervalMs = resolvePollIntervalMs();
     currentPlaybackSource = resolvePlaybackSource();
+    currentDisplayVariant = resolveDisplayVariant();
     macosBridgeDisabledForSession = false;
     lastRefreshUsedLocalBridge = false;
+    stopOverlay();
   },
   scheduleNextRefresh,
 };
@@ -596,10 +724,12 @@ export default function spotifyWidgetExtension(pi: ExtensionAPI) {
     if (!ctx.hasUI) return;
     currentPollIntervalMs = resolvePollIntervalMs();
     currentPlaybackSource = resolvePlaybackSource();
+    currentDisplayVariant = resolveDisplayVariant();
     macosBridgeDisabledForSession = false;
     lastRefreshUsedLocalBridge = false;
+    startOverlayIfNeeded(ctx as unknown as WidgetCtx);
     await refreshWidget((id, lines) => ctx.ui.setWidget(id, lines), ctx.ui.theme);
-    bindWidgetContext(ctx);
+    bindWidgetContext(ctx as unknown as WidgetCtx);
   });
   pi.on("session_shutdown", () => clearAllTimers());
   for (const [command, description] of COMMANDS) {

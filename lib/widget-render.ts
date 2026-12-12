@@ -78,7 +78,7 @@ function displayWidthOfCluster(cluster: string): number {
   return UNPAIRED_SURROGATE.test(cluster) ? 1 : clusterWidth(cluster);
 }
 
-function displayWidth(text: string): number {
+export function displayWidth(text: string): number {
   let width = 0;
   for (const { segment } of graphemes.segment(text)) {
     width += displayWidthOfCluster(segment);
@@ -100,7 +100,7 @@ function staleHint(stale: boolean, theme: Theme): string {
   return stale ? theme.fg("dim", " (stale)") : "";
 }
 
-function truncate(text: string, maxColumns: number): string {
+export function truncate(text: string, maxColumns: number): string {
   const trimmed = dropUnpairedSurrogates(text.trim());
   if (displayWidth(trimmed) <= maxColumns) return trimmed;
   const budget = Math.max(0, maxColumns - displayWidth(ELLIPSIS));

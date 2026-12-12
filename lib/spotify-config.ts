@@ -32,8 +32,10 @@ export const WIDGET_ID = "pi-spotify-widget";
 
 export type ClientIdSource = "environment" | "stored" | "bundled" | "missing";
 export type PlaybackSource = "api" | "macos" | "auto";
+export type DisplayVariant = "overlay" | "dock" | "both" | "off";
 
 export const PLAYBACK_SOURCES: readonly PlaybackSource[] = ["api", "macos", "auto"] as const;
+export const DISPLAY_VARIANTS: readonly DisplayVariant[] = ["overlay", "dock", "both", "off"] as const;
 
 export function parsePlaybackSource(raw: string | undefined): PlaybackSource | null {
   const normalized = raw?.trim().toLowerCase();
@@ -43,10 +45,19 @@ export function parsePlaybackSource(raw: string | undefined): PlaybackSource | n
   return null;
 }
 
+export function parseDisplayVariant(raw: string | undefined): DisplayVariant | null {
+  const normalized = raw?.trim().toLowerCase();
+  if (normalized === "overlay" || normalized === "dock" || normalized === "both" || normalized === "off") {
+    return normalized;
+  }
+  return null;
+}
+
 export interface SpotifyClientConfigRecord {
   clientId?: string;
   pollIntervalMs?: number;
   playbackSource?: PlaybackSource;
+  displayVariant?: DisplayVariant;
   updatedAt: string;
 }
 
@@ -141,6 +152,24 @@ export function resolvePlaybackSource(env: NodeJS.ProcessEnv = process.env): Pla
   const stored = loadStoredPlaybackSource();
   if (stored) return stored;
   return "api";
+}
+
+export function loadStoredDisplayVariant(): DisplayVariant | undefined {
+  const parsed = readConfigRecord();
+  return parseDisplayVariant(parsed.displayVariant) ?? undefined;
+}
+
+export function saveStoredDisplayVariant(variant: DisplayVariant): DisplayVariant {
+  writeConfigRecord({ displayVariant: variant });
+  return variant;
+}
+
+export function resolveDisplayVariant(env: NodeJS.ProcessEnv = process.env): DisplayVariant {
+  const envParsed = parseDisplayVariant(env.PI_SPOTIFY_DISPLAY);
+  if (envParsed) return envParsed;
+  const stored = loadStoredDisplayVariant();
+  if (stored) return stored;
+  return "both";
 }
 
 export function clearStoredClientId(
