@@ -9,6 +9,7 @@ export interface PlaybackSnapshot {
   artistIds?: string[];
   album?: string;
   coverUrl?: string;
+  coverHiresUrl?: string;
   fetchedAt: number;
 }
 
@@ -98,6 +99,20 @@ function selectCoverUrl(item: SpotifyTrackItem | null | undefined): string | und
   return sorted[0]?.url?.trim();
 }
 
+function selectHiresCoverUrl(item: SpotifyTrackItem | null | undefined): string | undefined {
+  if (!item) return undefined;
+  const images = item.album?.images ?? item.images ?? item.show?.images;
+  if (!Array.isArray(images) || images.length === 0) return undefined;
+  const valid = images.filter(
+    (img) => typeof img?.url === "string" && isValidSpotifyArtworkUrl(img.url.trim()),
+  );
+  if (valid.length === 0) return undefined;
+  // Prefer medium size (~300x300) or largest for high-resolution unpixelated rendering
+  const sorted = [...valid].sort((a, b) => (b.width ?? 0) - (a.width ?? 0));
+  const medium = sorted.find((img) => (img.width ?? 0) <= 300);
+  return (medium ?? sorted[0])?.url?.trim();
+}
+
 function artistNames(item: SpotifyTrackItem | null | undefined): string {
   if (Array.isArray(item?.artists) && item!.artists.length > 0) {
     const artists = item!.artists
@@ -159,6 +174,9 @@ export function toPlaybackSnapshot(
 
   const coverUrl = selectCoverUrl(raw.item);
   if (coverUrl) snapshot.coverUrl = coverUrl;
+
+  const coverHiresUrl = selectHiresCoverUrl(raw.item);
+  if (coverHiresUrl && coverHiresUrl !== coverUrl) snapshot.coverHiresUrl = coverHiresUrl;
 
   return snapshot;
 }

@@ -1,4 +1,5 @@
 import jpeg from "jpeg-js";
+import { getCapabilities } from "@earendil-works/pi-tui";
 import { isValidSpotifyArtworkUrl } from "./playback-snapshot.ts";
 
 const MAX_COVER_BYTES = 2 * 1024 * 1024;
@@ -161,6 +162,89 @@ export function rgbToHalfBlockLines(
   return lines;
 }
 
+export function encodeKittyRgba(
+  data: Uint8Array | Buffer,
+  widthPx: number,
+  heightPx: number,
+  columns: number,
+): string {
+  const base64 = Buffer.from(data).toString("base64");
+  const CHUNK_SIZE = 4096;
+  const params = [`a=T`, `f=32`, `s=${widthPx}`, `v=${heightPx}`, `c=${columns}`, `C=1`, `q=2`];
+  if (base64.length <= CHUNK_SIZE) {
+    return `\x1b_G${params.join(",")};${base64}\x1b\\`;
+  }
+  const chunks: string[] = [];
+  let offset = 0;
+  let isFirst = true;
+  while (offset < base64.length) {
+    const chunk = base64.slice(offset, offset + CHUNK_SIZE);
+    const isLast = offset + CHUNK_SIZE >= base64.length;
+    if (isFirst) {
+      chunks.push(`\x1b_G${params.join(",")},m=1;${chunk}\x1b\\`);
+      isFirst = false;
+    } else if (isLast) {
+      chunks.push(`\x1b_Gm=0;${chunk}\x1b\\`);
+    } else {
+      chunks.push(`\x1b_Gm=1;${chunk}\x1b\\`);
+    }
+    offset += CHUNK_SIZE;
+  }
+  return chunks.join("");
+}
+
+export function encodeIterm2Jpeg(buffer: Uint8Array | Buffer, columns: number): string {
+  const base64 = Buffer.from(buffer).toString("base64");
+  return `\x1b]1337;File=inline=1;width=${columns};height=auto;preserveAspectRatio=1:${base64}\x07`;
+}
+
+/**
+ * Renders an unpixelated high-resolution album cover using native terminal graphics
+ * protocols (Kitty or iTerm2) when supported by the terminal.
+ * If the terminal does not support graphics protocols, smoothly falls back to
+ * pixelated half-blocks so content is never lost.
+ */
+export function renderUnpixelatedCoverArt(
+  buffer: Uint8Array | Buffer,
+  targetCols = DEFAULT_ART_SIZE,
+): string[] | null {
+  let caps;
+  try {
+    caps = getCapabilities?.();
+  } catch {
+    caps = null;
+  }
+  if (!caps?.images) {
+    return renderCoverArtFromJpeg(buffer, targetCols);
+  }
+
+  const numRows = Math.ceil(targetCols / 2);
+  const decoded = decodeJpeg(buffer);
+  if (!decoded) return renderCoverArtFromJpeg(buffer, targetCols);
+
+  if (caps.images === "kitty") {
+    const sequence = encodeKittyRgba(decoded.data, decoded.width, decoded.height, targetCols);
+    const lines: string[] = [];
+    lines.push(sequence + " ".repeat(targetCols));
+    for (let i = 1; i < numRows; i++) {
+      lines.push(" ".repeat(targetCols));
+    }
+    return lines;
+  }
+
+  if (caps.images === "iterm2") {
+    const sequence = encodeIterm2Jpeg(buffer, targetCols);
+    const lines: string[] = [];
+    lines.push(sequence + " ".repeat(targetCols));
+    for (let i = 1; i < numRows; i++) {
+      lines.push(" ".repeat(targetCols));
+    }
+    return lines;
+  }
+
+  return renderCoverArtFromJpeg(buffer, targetCols);
+}
+
 /**
  * Decodes a JPEG buffer and renders it into pixelated half-block ANSI lines.
  */
@@ -205,8 +289,8 @@ export function renderPlaceholderArt(targetSize = DEFAULT_ART_SIZE): string[] {
   return lines;
 }
 
-function cacheKey(url: string, size: number): string {
-  return `${url}::${size}`;
+function cacheKey(url: string, size: number, pixelated = true): string {
+  return `${url}::${size}::${pixelated ? "pix" : "unpix"}`;
 }
 
 /**
@@ -216,9 +300,10 @@ function cacheKey(url: string, size: number): string {
 export function getCachedCoverArt(
   url: string | undefined,
   targetSize = DEFAULT_ART_SIZE,
+  pixelated = true,
 ): string[] | undefined {
   if (!url) return undefined;
-  return artCache.get(cacheKey(url, targetSize));
+  return artCache.get(cacheKey(url, targetSize, pixelated));
 }
 
 /**
@@ -227,9 +312,10 @@ export function getCachedCoverArt(
 export function hasCachedCoverArt(
   url: string | undefined,
   targetSize = DEFAULT_ART_SIZE,
+  pixelated = true,
 ): boolean {
   if (!url) return false;
-  return artCache.has(cacheKey(url, targetSize));
+  return artCache.has(cacheKey(url, targetSize, pixelated));
 }
 
 /**
@@ -240,10 +326,11 @@ export async function loadCoverArt(
   url: string,
   targetSize = DEFAULT_ART_SIZE,
   fetchFn: typeof fetch = fetch,
+  pixelated = true,
 ): Promise<string[] | null> {
   if (!isValidSpotifyArtworkUrl(url)) return null;
 
-  const key = cacheKey(url, targetSize);
+  const key = cacheKey(url, targetSize, pixelated);
   const cached = artCache.get(key);
   if (cached) return cached;
 
@@ -259,7 +346,9 @@ export async function loadCoverArt(
       const arrayBuf = await res.arrayBuffer();
       if (arrayBuf.byteLength > MAX_COVER_BYTES) return null;
       const buffer = Buffer.from(arrayBuf);
-      const lines = renderCoverArtFromJpeg(buffer, targetSize);
+      const lines = pixelated
+        ? renderCoverArtFromJpeg(buffer, targetSize)
+        : renderUnpixelatedCoverArt(buffer, targetSize);
       if (lines) {
         artCache.set(key, lines);
         // Evict oldest if cache exceeds max size

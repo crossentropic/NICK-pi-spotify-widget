@@ -4,6 +4,7 @@ import {
   displayWidth,
   renderProgressLine,
   stripAnsi,
+  stripImageSequences,
   truncate,
 } from "./widget-render.ts";
 
@@ -30,7 +31,7 @@ export interface OverlayCardOptions {
 }
 
 export function visualWidth(text: string): number {
-  return displayWidth(stripAnsi(text));
+  return displayWidth(stripImageSequences(stripAnsi(text)));
 }
 
 function padLine(content: string, targetWidth: number): string {

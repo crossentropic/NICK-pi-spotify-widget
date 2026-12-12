@@ -187,6 +187,12 @@ export function stripAnsi(text: string): string {
   return text.replace(/\x1b\[[0-9;]*m/g, "");
 }
 
+export function stripImageSequences(text: string): string {
+  return text
+    .replace(/\x1b_G[^\x1b]*\x1b\\/g, "")
+    .replace(/(?:\x1b\[\d+A)?\x1b\]1337;File=[^\x07]*\x07/g, "");
+}
+
 export function renderSnapshot(
   snapshot: PlaybackSnapshot,
   theme: Theme = defaultTheme,

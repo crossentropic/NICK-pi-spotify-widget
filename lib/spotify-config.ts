@@ -58,6 +58,7 @@ export interface SpotifyClientConfigRecord {
   pollIntervalMs?: number;
   playbackSource?: PlaybackSource;
   displayVariant?: DisplayVariant;
+  pixelated?: boolean;
   updatedAt: string;
 }
 
@@ -170,6 +171,25 @@ export function resolveDisplayVariant(env: NodeJS.ProcessEnv = process.env): Dis
   const stored = loadStoredDisplayVariant();
   if (stored) return stored;
   return "both";
+}
+
+export function loadStoredPixelated(): boolean | undefined {
+  const parsed = readConfigRecord();
+  return typeof parsed.pixelated === "boolean" ? parsed.pixelated : undefined;
+}
+
+export function saveStoredPixelated(pixelated: boolean): boolean {
+  writeConfigRecord({ pixelated });
+  return pixelated;
+}
+
+export function resolvePixelated(env: NodeJS.ProcessEnv = process.env): boolean {
+  const envRaw = env.PI_SPOTIFY_PIXELATE?.trim().toLowerCase();
+  if (envRaw === "false" || envRaw === "0" || envRaw === "off") return false;
+  if (envRaw === "true" || envRaw === "1" || envRaw === "on") return true;
+  const stored = loadStoredPixelated();
+  if (stored !== undefined) return stored;
+  return true;
 }
 
 export function clearStoredClientId(

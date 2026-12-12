@@ -125,3 +125,30 @@ test("display variant round-trip and resolve precedence", async () => {
     assert.equal(resolveDisplayVariant({ PI_SPOTIFY_DISPLAY: "off" }), "off");
   });
 });
+
+test("pixelated config round-trip and resolve precedence", async () => {
+  await withConfigEnv(async ({
+    resolvePixelated,
+    loadStoredPixelated,
+    saveStoredPixelated,
+  }) => {
+    // Default is true (pixelated retro art)
+    assert.equal(resolvePixelated({}), true);
+
+    // Stored config round-trip
+    assert.equal(loadStoredPixelated(), undefined);
+    saveStoredPixelated(false);
+    assert.equal(loadStoredPixelated(), false);
+    assert.equal(resolvePixelated({}), false);
+
+    saveStoredPixelated(true);
+    assert.equal(loadStoredPixelated(), true);
+    assert.equal(resolvePixelated({}), true);
+
+    // Environment variable overrides
+    assert.equal(resolvePixelated({ PI_SPOTIFY_PIXELATE: "off" }), false);
+    assert.equal(resolvePixelated({ PI_SPOTIFY_PIXELATE: "false" }), false);
+    assert.equal(resolvePixelated({ PI_SPOTIFY_PIXELATE: "0" }), false);
+    assert.equal(resolvePixelated({ PI_SPOTIFY_PIXELATE: "on" }), true);
+  });
+});

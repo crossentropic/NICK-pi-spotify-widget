@@ -3,7 +3,7 @@
  */
 
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import type { OverlayHandle } from "@earendil-works/pi-tui";
+import { type OverlayHandle, getCapabilities } from "@earendil-works/pi-tui";
 import { getAuthFilePath, isConfigured } from "../lib/auth-store.ts";
 import {
   formatSecretSafeStatus,
@@ -47,10 +47,12 @@ import {
   REDIRECT_URI,
   resolveClientId,
   resolveDisplayVariant,
+  resolvePixelated,
   resolvePlaybackSource,
   resolvePollIntervalMs,
   saveStoredClientId,
   saveStoredDisplayVariant,
+  saveStoredPixelated,
   saveStoredPlaybackSource,
   saveStoredPollIntervalMs,
   SPOTIFY_DASHBOARD_URL,
@@ -110,6 +112,7 @@ const COMMANDS = [
   ["source", "cycle or set playback source (api, macos, auto)"],
   ["res", "cycle or set album cover resolution (8, 12, 16, 20, or custom 6-32)"],
   ["display", "cycle or set playback display mode (overlay, dock, both, off)"],
+  ["pixelate", "toggle album cover pixelation (on: pixel art, off: unpixelated image)"],
 ] as const;
 
 export const RESOLUTIONS = [8, 12, 16, 20] as const;
@@ -129,6 +132,7 @@ let widgetCtx: WidgetCtx | null = null;
 let currentPollIntervalMs = resolvePollIntervalMs();
 let currentPlaybackSource: PlaybackSource = resolvePlaybackSource();
 let currentDisplayVariant: DisplayVariant = resolveDisplayVariant();
+let currentPixelated: boolean = resolvePixelated();
 let macosBridgeDisabledForSession = false;
 let lastRefreshUsedLocalBridge = false;
 
@@ -162,7 +166,7 @@ function startOverlayIfNeeded(ctx: WidgetCtx): void {
         width: DEFAULT_OVERLAY_WIDTH,
         anchor: "top-right",
         nonCapturing: true,
-        margin: { top: 0, right: 1 },
+        margin: { top: 1, right: 1 },
         visible: (w: number, h: number) =>
           w >= 80 && h >= 14 && isOverlayEnabled(),
       }),
@@ -285,16 +289,21 @@ async function ensureClientIdForLogin(ctx: ExtensionCommandContext): Promise<str
 }
 
 function applySnapshotToWidget(setWidget: SetWidget, theme: Theme, snapshot: PlaybackSnapshot | null, stale = false): void {
-  const cachedArt = snapshot?.coverUrl ? getCachedCoverArt(snapshot.coverUrl, currentArtResolution) : undefined;
-  if (snapshot?.coverUrl && !hasCachedCoverArt(snapshot.coverUrl, currentArtResolution)) {
-    void loadCoverArt(snapshot.coverUrl, currentArtResolution).then((art) => {
-      if (art && widgetCtx && lastSnapshot?.coverUrl === snapshot.coverUrl) {
+  const targetCoverUrl = (!currentPixelated && snapshot?.coverHiresUrl) ? snapshot.coverHiresUrl : snapshot?.coverUrl;
+  const cachedArt = targetCoverUrl ? getCachedCoverArt(targetCoverUrl, currentArtResolution, currentPixelated) : undefined;
+  if (targetCoverUrl && !hasCachedCoverArt(targetCoverUrl, currentArtResolution, currentPixelated)) {
+    void loadCoverArt(targetCoverUrl, currentArtResolution, fetch, currentPixelated).then((art) => {
+      if (
+        art &&
+        widgetCtx &&
+        (lastSnapshot?.coverHiresUrl === targetCoverUrl || lastSnapshot?.coverUrl === targetCoverUrl)
+      ) {
         applySnapshotToWidget((id, lines) => widgetCtx!.ui.setWidget(id, lines), widgetCtx.ui.theme, lastSnapshot, lastSnapshotStale);
       }
     });
   }
   // While cover art loads in background, render placeholder immediately so metadata updates with 0ms delay
-  const coverArt = cachedArt ?? (snapshot?.coverUrl ? renderPlaceholderArt(currentArtResolution) : undefined);
+  const coverArt = cachedArt ?? (targetCoverUrl ? renderPlaceholderArt(currentArtResolution) : undefined);
 
   // Update floating top-right overlay if active
   if (overlayComponent) {
@@ -414,8 +423,9 @@ function resetDisplayTimer(ctx: WidgetCtx): void {
     if (!lastSnapshot) return;
     if (needsDisplayProgressUpdate(lastSnapshot)) {
       try {
-        const cachedArt = lastSnapshot.coverUrl ? getCachedCoverArt(lastSnapshot.coverUrl, currentArtResolution) : undefined;
-        const coverArt = cachedArt ?? (lastSnapshot.coverUrl ? renderPlaceholderArt(currentArtResolution) : undefined);
+        const targetCoverUrl = (!currentPixelated && lastSnapshot.coverHiresUrl) ? lastSnapshot.coverHiresUrl : lastSnapshot.coverUrl;
+        const cachedArt = targetCoverUrl ? getCachedCoverArt(targetCoverUrl, currentArtResolution, currentPixelated) : undefined;
+        const coverArt = cachedArt ?? (targetCoverUrl ? renderPlaceholderArt(currentArtResolution) : undefined);
         if (overlayComponent) {
           overlayComponent.update(lastSnapshot, { stale: lastSnapshotStale, coverArt });
         }
@@ -444,6 +454,7 @@ function bindWidgetContext(ctx: WidgetCtx): void {
   currentPollIntervalMs = resolvePollIntervalMs();
   currentPlaybackSource = resolvePlaybackSource();
   currentDisplayVariant = resolveDisplayVariant();
+  currentPixelated = resolvePixelated();
   macosBridgeDisabledForSession = false;
   lastRefreshUsedLocalBridge = false;
   startOverlayIfNeeded(ctx);
@@ -667,6 +678,31 @@ async function handleSpotifyCommand(pi: ExtensionAPI, args: string, ctx: WidgetC
     return;
   }
 
+  if (command === "pixelate" || command === "pixelated") {
+    const arg = trimmed.slice(command.length).trim().toLowerCase();
+    let targetState: boolean;
+    if (!arg || arg === "toggle") {
+      targetState = !currentPixelated;
+    } else if (arg === "off" || arg === "false" || arg === "no" || arg === "0") {
+      targetState = false;
+    } else if (arg === "on" || arg === "true" || arg === "yes" || arg === "1") {
+      targetState = true;
+    } else {
+      showText(ctx, "Usage: /spotify:pixelate [on|off|toggle]", "warning");
+      return;
+    }
+    currentPixelated = saveStoredPixelated(targetState);
+    if (widgetCtx && lastSnapshot) {
+      applySnapshotToWidget((id, lines) => widgetCtx!.ui.setWidget(id, lines), widgetCtx.ui.theme, lastSnapshot, lastSnapshotStale);
+    }
+    const caps = getCapabilities?.();
+    const modeDesc = currentPixelated
+      ? "on (pixel art half-blocks)"
+      : (caps?.images ? "off (unpixelated terminal image)" : "off (terminal image unsupported, falling back to pixel art)");
+    showText(ctx, `Spotify cover pixelation: ${modeDesc}.`);
+    return;
+  }
+
   if (command === "play-uri" || command === "playuri") {
     try {
       const uriArg = trimmed.slice(command.length).trim();
@@ -712,6 +748,7 @@ export const __testing = {
     currentPollIntervalMs = resolvePollIntervalMs();
     currentPlaybackSource = resolvePlaybackSource();
     currentDisplayVariant = resolveDisplayVariant();
+    currentPixelated = resolvePixelated();
     macosBridgeDisabledForSession = false;
     lastRefreshUsedLocalBridge = false;
     stopOverlay();
@@ -725,6 +762,7 @@ export default function spotifyWidgetExtension(pi: ExtensionAPI) {
     currentPollIntervalMs = resolvePollIntervalMs();
     currentPlaybackSource = resolvePlaybackSource();
     currentDisplayVariant = resolveDisplayVariant();
+    currentPixelated = resolvePixelated();
     macosBridgeDisabledForSession = false;
     lastRefreshUsedLocalBridge = false;
     startOverlayIfNeeded(ctx as unknown as WidgetCtx);

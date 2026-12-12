@@ -173,3 +173,19 @@ test("renderSnapshot formats side-by-side horizontal card when coverArt is provi
   assert.match(lines[2], /^ART_LINE_2  2:00 .* 5:55/);
   assert.match(lines[3], /^ART_LINE_3  A Night at the Opera/);
 });
+
+test("renderUnpixelatedCoverArt produces native graphics protocol lines or falls back", async () => {
+  const { renderUnpixelatedCoverArt, encodeKittyRgba } = await import("../lib/cover-art.ts");
+  const raw = Buffer.alloc(16 * 16 * 4);
+  raw.fill(150);
+  const encoded = jpeg.encode({ data: raw, width: 16, height: 16 }, 90);
+
+  // Directly verify Kitty RGBA encoder
+  const kittySeq = encodeKittyRgba(raw, 16, 16, 12);
+  assert.match(kittySeq, /^\x1b_Ga=T,f=32,s=16,v=16,c=12,C=1,q=2;[A-Za-z0-9+/=]+\x1b\\$/);
+
+  // Unpixelated cover art produces correct row count
+  const lines = renderUnpixelatedCoverArt(encoded.data, 12);
+  assert.ok(Array.isArray(lines));
+  assert.equal(lines.length, 6); // 12 columns / 2 = 6 rows
+});
