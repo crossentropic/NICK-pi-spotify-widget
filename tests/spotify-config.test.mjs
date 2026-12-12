@@ -106,22 +106,23 @@ test("display variant round-trip and resolve precedence", async () => {
     saveStoredDisplayVariant,
   }) => {
     assert.equal(parseDisplayVariant("overlay"), "overlay");
+    assert.equal(parseDisplayVariant("box"), "overlay");
     assert.equal(parseDisplayVariant("DOCK"), "dock");
     assert.equal(parseDisplayVariant("Both"), "both");
     assert.equal(parseDisplayVariant("off"), "off");
     assert.equal(parseDisplayVariant("invalid"), null);
 
-    // Default is "both"
-    assert.equal(resolveDisplayVariant({}), "both");
+    // Default is "overlay" (box)
+    assert.equal(resolveDisplayVariant({}), "overlay");
 
     // Stored config round-trip
     assert.equal(loadStoredDisplayVariant(), undefined);
-    saveStoredDisplayVariant("overlay");
-    assert.equal(loadStoredDisplayVariant(), "overlay");
-    assert.equal(resolveDisplayVariant({}), "overlay");
+    saveStoredDisplayVariant("dock");
+    assert.equal(loadStoredDisplayVariant(), "dock");
+    assert.equal(resolveDisplayVariant({}), "dock");
 
     // Environment variable override
-    assert.equal(resolveDisplayVariant({ PI_SPOTIFY_DISPLAY: "dock" }), "dock");
+    assert.equal(resolveDisplayVariant({ PI_SPOTIFY_DISPLAY: "both" }), "both");
     assert.equal(resolveDisplayVariant({ PI_SPOTIFY_DISPLAY: "off" }), "off");
   });
 });

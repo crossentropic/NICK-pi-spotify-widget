@@ -145,7 +145,9 @@ function isOverlayEnabled(): boolean {
 }
 
 function isDockEnabled(): boolean {
-  return currentDisplayVariant === "dock" || currentDisplayVariant === "both";
+  if (currentDisplayVariant === "dock" || currentDisplayVariant === "both") return true;
+  if (currentDisplayVariant === "overlay" && !overlayComponent) return true;
+  return false;
 }
 
 function startOverlayIfNeeded(ctx: WidgetCtx): void {
@@ -662,7 +664,7 @@ async function handleSpotifyCommand(pi: ExtensionAPI, args: string, ctx: WidgetC
     } else {
       const parsed = parseDisplayVariant(arg);
       if (!parsed) {
-        showText(ctx, "Usage: /spotify:display [overlay|dock|both|off]", "warning");
+        showText(ctx, "Usage: /spotify:display [overlay|box|dock|both|off]", "warning");
         return;
       }
       targetVariant = parsed;

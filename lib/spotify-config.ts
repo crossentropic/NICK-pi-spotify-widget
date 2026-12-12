@@ -47,7 +47,10 @@ export function parsePlaybackSource(raw: string | undefined): PlaybackSource | n
 
 export function parseDisplayVariant(raw: string | undefined): DisplayVariant | null {
   const normalized = raw?.trim().toLowerCase();
-  if (normalized === "overlay" || normalized === "dock" || normalized === "both" || normalized === "off") {
+  if (normalized === "overlay" || normalized === "box") {
+    return "overlay";
+  }
+  if (normalized === "dock" || normalized === "both" || normalized === "off") {
     return normalized;
   }
   return null;
@@ -170,7 +173,7 @@ export function resolveDisplayVariant(env: NodeJS.ProcessEnv = process.env): Dis
   if (envParsed) return envParsed;
   const stored = loadStoredDisplayVariant();
   if (stored) return stored;
-  return "both";
+  return "overlay";
 }
 
 export function loadStoredPixelated(): boolean | undefined {
