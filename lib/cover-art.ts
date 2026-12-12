@@ -1,4 +1,8 @@
 import jpeg from "jpeg-js";
+import { isValidSpotifyArtworkUrl } from "./playback-snapshot.ts";
+
+const MAX_COVER_BYTES = 2 * 1024 * 1024;
+const COVER_FETCH_TIMEOUT_MS = 3_000;
 
 export interface RgbPixel {
   r: number;
@@ -178,6 +182,8 @@ export async function loadCoverArt(
   targetSize = DEFAULT_ART_SIZE,
   fetchFn: typeof fetch = fetch,
 ): Promise<string[] | null> {
+  if (!isValidSpotifyArtworkUrl(url)) return null;
+
   const cached = artCache.get(url);
   if (cached) return cached;
 
@@ -186,9 +192,12 @@ export async function loadCoverArt(
 
   const fetchPromise = (async () => {
     try {
-      const res = await fetchFn(url);
+      const res = await fetchFn(url, { signal: AbortSignal.timeout(COVER_FETCH_TIMEOUT_MS) });
       if (!res.ok) return null;
+      const contentLen = Number(res.headers.get("content-length") ?? "0");
+      if (Number.isFinite(contentLen) && contentLen > MAX_COVER_BYTES) return null;
       const arrayBuf = await res.arrayBuffer();
+      if (arrayBuf.byteLength > MAX_COVER_BYTES) return null;
       const buffer = Buffer.from(arrayBuf);
       const lines = renderCoverArtFromJpeg(buffer, targetSize);
       if (lines) {

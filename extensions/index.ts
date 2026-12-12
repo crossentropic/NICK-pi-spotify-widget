@@ -38,14 +38,19 @@ import {
   hasTrackChanged,
 } from "../lib/refresh-schedule.ts";
 import {
+  type PlaybackSource,
+  parsePlaybackSource,
   REDIRECT_URI,
   resolveClientId,
+  resolvePlaybackSource,
   resolvePollIntervalMs,
   saveStoredClientId,
+  saveStoredPlaybackSource,
   saveStoredPollIntervalMs,
   SPOTIFY_DASHBOARD_URL,
   WIDGET_ID,
 } from "../lib/spotify-config.ts";
+import { fetchMacOsPlaybackSnapshot } from "../lib/macos-bridge.ts";
 import { openSpotifySharePost } from "../lib/x-share.ts";
 import {
   getCachedCoverArt,
@@ -87,9 +92,11 @@ const COMMANDS = [
   ["share", "open X compose with now playing (soccer-widget style)"],
   ["play-uri", "play a Spotify track URL or URI"],
   ["poll", "show or set active polling interval (fast, normal, relaxed, or 1000-15000ms)"],
+  ["source", "cycle or set playback source (api, macos, auto)"],
 ] as const;
 
 const DISPLAY_TICK_MS = 1000;
+const LOCAL_BRIDGE_POLL_MS = 1000;
 const TRACK_END_FETCH_COOLDOWN_MS = 800;
 
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -100,6 +107,9 @@ let lastTrackEndFetchAt = 0;
 let rateLimitBackoffUntilMs = 0;
 let widgetCtx: WidgetCtx | null = null;
 let currentPollIntervalMs = resolvePollIntervalMs();
+let currentPlaybackSource: PlaybackSource = resolvePlaybackSource();
+let macosBridgeDisabledForSession = false;
+let lastRefreshUsedLocalBridge = false;
 
 function clearRefreshTimer(): void {
   if (refreshTimer) {
@@ -209,13 +219,37 @@ function applySnapshotToWidget(setWidget: SetWidget, theme: Theme, snapshot: Pla
 }
 
 async function refreshWidget(setWidget: SetWidget, theme: Theme): Promise<void> {
+  const previousSnapshot = lastSnapshot;
+  const shouldTryMacOs =
+    (currentPlaybackSource === "macos" || currentPlaybackSource === "auto")
+    && process.platform === "darwin"
+    && !macosBridgeDisabledForSession;
+
+  if (shouldTryMacOs) {
+    const local = await fetchMacOsPlaybackSnapshot();
+    if (local.status === "ok") {
+      lastRefreshUsedLocalBridge = true;
+      lastSnapshot = local.snapshot;
+      lastSnapshotStale = false;
+      applySnapshotToWidget(setWidget, theme, local.snapshot);
+      if (hasTrackChanged(previousSnapshot, lastSnapshot)) scheduleNextRefresh(0);
+      return;
+    }
+    lastRefreshUsedLocalBridge = false;
+    if (local.status === "unauthorized") {
+      macosBridgeDisabledForSession = true;
+      if (widgetCtx) showText(widgetCtx, local.message, "warning");
+    }
+  } else {
+    lastRefreshUsedLocalBridge = false;
+  }
+
   if (!isConfigured()) {
     lastSnapshot = null;
     lastSnapshotStale = false;
     setWidget(WIDGET_ID, renderNoAuth(theme));
     return;
   }
-  const previousSnapshot = lastSnapshot;
   try {
     const raw = await fetchCurrentlyPlaying();
     const snapshot = toPlaybackSnapshot(raw);
@@ -253,9 +287,12 @@ function scheduleNextRefresh(delayOverrideMs?: number): void {
   clearRefreshTimer();
   if (!widgetCtx) return;
   const now = Date.now();
+  const baseDelay = lastRefreshUsedLocalBridge
+    ? Math.min(LOCAL_BRIDGE_POLL_MS, currentPollIntervalMs)
+    : computeRefreshDelayMs(lastSnapshot, now, currentPollIntervalMs);
   const delay = Math.max(
-    delayOverrideMs ?? computeRefreshDelayMs(lastSnapshot, now, currentPollIntervalMs),
-    computeBackoffDelayMs(rateLimitBackoffUntilMs, now),
+    delayOverrideMs ?? baseDelay,
+    lastRefreshUsedLocalBridge ? 0 : computeBackoffDelayMs(rateLimitBackoffUntilMs, now),
   );
   const run = () => {
     if (!widgetCtx) return;
@@ -298,6 +335,9 @@ function resetDisplayTimer(ctx: WidgetCtx): void {
 function bindWidgetContext(ctx: WidgetCtx): void {
   widgetCtx = ctx;
   currentPollIntervalMs = resolvePollIntervalMs();
+  currentPlaybackSource = resolvePlaybackSource();
+  macosBridgeDisabledForSession = false;
+  lastRefreshUsedLocalBridge = false;
   scheduleNextRefresh();
   resetDisplayTimer(ctx);
 }
@@ -446,6 +486,37 @@ async function handleSpotifyCommand(pi: ExtensionAPI, args: string, ctx: WidgetC
     return;
   }
 
+  if (command === "source") {
+    const arg = trimmed.slice(command.length).trim().toLowerCase();
+    let targetSource: PlaybackSource;
+    if (!arg) {
+      const availableSources: PlaybackSource[] = process.platform === "darwin"
+        ? ["api", "macos", "auto"]
+        : ["api", "auto"];
+      const idx = availableSources.indexOf(currentPlaybackSource);
+      targetSource = availableSources[(idx + 1) % availableSources.length]!;
+    } else {
+      const parsed = parsePlaybackSource(arg);
+      if (!parsed) {
+        showText(ctx, "Usage: /spotify:source [api|macos|auto]", "warning");
+        return;
+      }
+      if (parsed === "macos" && process.platform !== "darwin") {
+        showText(ctx, "macOS local bridge is only available on macOS. Keeping Cloud API mode.", "warning");
+        return;
+      }
+      targetSource = parsed;
+    }
+
+    currentPlaybackSource = saveStoredPlaybackSource(targetSource);
+    macosBridgeDisabledForSession = false;
+    lastRefreshUsedLocalBridge = false;
+    await refreshWidget((id, lines) => ctx.ui.setWidget(id, lines), theme);
+    scheduleNextRefresh();
+    showText(ctx, `Spotify playback source set to: ${currentPlaybackSource}.`);
+    return;
+  }
+
   if (command === "play-uri" || command === "playuri") {
     try {
       const uriArg = trimmed.slice(command.length).trim();
@@ -484,13 +555,25 @@ export const __testing = {
   clearRefreshTimer,
   getLastSnapshot: () => lastSnapshot,
   refreshWidget,
-  resetLastSnapshot: () => { lastSnapshot = null; lastSnapshotStale = false; rateLimitBackoffUntilMs = 0; },
+  resetLastSnapshot: () => {
+    lastSnapshot = null;
+    lastSnapshotStale = false;
+    rateLimitBackoffUntilMs = 0;
+    currentPollIntervalMs = resolvePollIntervalMs();
+    currentPlaybackSource = resolvePlaybackSource();
+    macosBridgeDisabledForSession = false;
+    lastRefreshUsedLocalBridge = false;
+  },
   scheduleNextRefresh,
 };
 
 export default function spotifyWidgetExtension(pi: ExtensionAPI) {
   pi.on("session_start", async (_event, ctx) => {
     if (!ctx.hasUI) return;
+    currentPollIntervalMs = resolvePollIntervalMs();
+    currentPlaybackSource = resolvePlaybackSource();
+    macosBridgeDisabledForSession = false;
+    lastRefreshUsedLocalBridge = false;
     await refreshWidget((id, lines) => ctx.ui.setWidget(id, lines), ctx.ui.theme);
     bindWidgetContext(ctx);
   });

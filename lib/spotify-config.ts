@@ -31,10 +31,22 @@ export const CONFIG_FILE_NAME = "pi-spotify-widget-config.json";
 export const WIDGET_ID = "pi-spotify-widget";
 
 export type ClientIdSource = "environment" | "stored" | "bundled" | "missing";
+export type PlaybackSource = "api" | "macos" | "auto";
+
+export const PLAYBACK_SOURCES: readonly PlaybackSource[] = ["api", "macos", "auto"] as const;
+
+export function parsePlaybackSource(raw: string | undefined): PlaybackSource | null {
+  const normalized = raw?.trim().toLowerCase();
+  if (normalized === "api" || normalized === "macos" || normalized === "auto") {
+    return normalized;
+  }
+  return null;
+}
 
 export interface SpotifyClientConfigRecord {
   clientId?: string;
   pollIntervalMs?: number;
+  playbackSource?: PlaybackSource;
   updatedAt: string;
 }
 
@@ -111,6 +123,24 @@ export function resolvePollIntervalMs(env: NodeJS.ProcessEnv = process.env): num
   const stored = loadStoredPollIntervalMs();
   if (stored !== undefined) return stored;
   return POLL_PLAYING_MS;
+}
+
+export function loadStoredPlaybackSource(): PlaybackSource | undefined {
+  const parsed = readConfigRecord();
+  return parsePlaybackSource(parsed.playbackSource) ?? undefined;
+}
+
+export function saveStoredPlaybackSource(source: PlaybackSource): PlaybackSource {
+  writeConfigRecord({ playbackSource: source });
+  return source;
+}
+
+export function resolvePlaybackSource(env: NodeJS.ProcessEnv = process.env): PlaybackSource {
+  const envParsed = parsePlaybackSource(env.PI_SPOTIFY_SOURCE);
+  if (envParsed) return envParsed;
+  const stored = loadStoredPlaybackSource();
+  if (stored) return stored;
+  return "api";
 }
 
 export function clearStoredClientId(
