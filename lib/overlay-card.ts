@@ -130,11 +130,14 @@ export function renderOverlayCard(
   }
 
   // 3. Optional lyrics section (spaced cleanly without internal divider lines)
-  if (Array.isArray(options?.lyrics) && options.lyrics.length > 0) {
+  const lyricLines = (options?.lyrics ?? []).filter((l) => Boolean(l && l.trim()));
+  if (lyricLines.length > 0) {
     lines.push(theme.fg("border", "│ ") + " ".repeat(contentW) + theme.fg("border", " │"));
-    for (const lyricLine of options.lyrics) {
+    for (let i = 0; i < lyricLines.length; i += 1) {
+      const lyricLine = lyricLines[i]!;
       const truncatedLyric = truncate(lyricLine, contentW);
-      const row = padLine(theme.fg("dim", truncatedLyric), contentW);
+      const color = i === 0 ? "muted" : "dim";
+      const row = padLine(theme.fg(color, truncatedLyric), contentW);
       lines.push(theme.fg("border", "│ ") + row + theme.fg("border", " │"));
     }
   }

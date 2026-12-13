@@ -67,6 +67,14 @@ import {
   renderPlaceholderArt,
 } from "../lib/cover-art.ts";
 import {
+  getActiveLyricLines,
+  getCachedLyrics,
+  getLyricsCacheKey,
+  hasCachedLyrics,
+  loadLyrics,
+} from "../lib/lyrics.ts";
+import {
+  effectiveProgressMs,
   renderError,
   renderIdle,
   renderNoAuth,
@@ -307,9 +315,30 @@ function applySnapshotToWidget(setWidget: SetWidget, theme: Theme, snapshot: Pla
   // While cover art loads in background, render placeholder immediately so metadata updates with 0ms delay
   const coverArt = cachedArt ?? (targetCoverUrl ? renderPlaceholderArt(currentArtResolution) : undefined);
 
+  // Trigger lyrics loading if active track and overlay is active
+  if (overlayComponent && isOverlayEnabled() && snapshot?.track) {
+    const lyricsKey = getLyricsCacheKey(snapshot);
+    if (!hasCachedLyrics(lyricsKey)) {
+      void loadLyrics(snapshot, fetch).then((lyrics) => {
+        if (
+          lyrics &&
+          widgetCtx &&
+          (lastSnapshot?.trackId ? lastSnapshot.trackId === snapshot.trackId : lastSnapshot?.track === snapshot.track)
+        ) {
+          applySnapshotToWidget((id, lines) => widgetCtx!.ui.setWidget(id, lines), widgetCtx.ui.theme, lastSnapshot, lastSnapshotStale);
+        }
+      });
+    }
+  }
+
+  const lyricsKey = snapshot?.track ? getLyricsCacheKey(snapshot) : "";
+  const cachedLyrics = lyricsKey ? getCachedLyrics(lyricsKey) : undefined;
+  const progressMs = snapshot ? effectiveProgressMs(snapshot, Date.now()) : undefined;
+  const lyrics = getActiveLyricLines(cachedLyrics, progressMs, 1);
+
   // Update floating top-right overlay if active
   if (overlayComponent) {
-    overlayComponent.update(snapshot, { stale, coverArt });
+    overlayComponent.update(snapshot, { stale, coverArt, lyrics });
     if (overlayHandle) {
       overlayHandle.setHidden(!isOverlayEnabled());
     }
@@ -428,8 +457,14 @@ function resetDisplayTimer(ctx: WidgetCtx): void {
         const targetCoverUrl = (!currentPixelated && lastSnapshot.coverHiresUrl) ? lastSnapshot.coverHiresUrl : lastSnapshot.coverUrl;
         const cachedArt = targetCoverUrl ? getCachedCoverArt(targetCoverUrl, currentArtResolution, currentPixelated) : undefined;
         const coverArt = cachedArt ?? (targetCoverUrl ? renderPlaceholderArt(currentArtResolution) : undefined);
+        const now = Date.now();
+        const progressMs = effectiveProgressMs(lastSnapshot, now);
+        const lyricsKey = lastSnapshot.track ? getLyricsCacheKey(lastSnapshot) : "";
+        const cachedLyrics = lyricsKey ? getCachedLyrics(lyricsKey) : undefined;
+        const lyrics = getActiveLyricLines(cachedLyrics, progressMs, 1);
+
         if (overlayComponent) {
-          overlayComponent.update(lastSnapshot, { stale: lastSnapshotStale, coverArt });
+          overlayComponent.update(lastSnapshot, { stale: lastSnapshotStale, coverArt, lyrics });
         }
         if (isDockEnabled()) {
           ctx.ui.setWidget(WIDGET_ID, renderSnapshot(lastSnapshot, ctx.ui.theme, { stale: lastSnapshotStale, coverArt }));
