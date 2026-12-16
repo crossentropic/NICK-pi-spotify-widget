@@ -161,7 +161,11 @@ export function renderSeekBar(
   return chars.join("");
 }
 
-export function renderProgressLine(snapshot: PlaybackSnapshot, now = Date.now()): string | null {
+export function renderProgressLine(
+  snapshot: PlaybackSnapshot,
+  now = Date.now(),
+  options?: { width?: number } | number,
+): string | null {
   const progressMs = effectiveProgressMs(snapshot, now);
   if (progressMs === undefined) return null;
 
@@ -170,7 +174,11 @@ export function renderProgressLine(snapshot: PlaybackSnapshot, now = Date.now())
     return `${current} elapsed`;
   }
 
-  const bar = renderSeekBar(progressMs, snapshot.durationMs, { isPlaying: snapshot.isPlaying });
+  const barWidth = typeof options === "number" ? options : options?.width;
+  const bar = renderSeekBar(progressMs, snapshot.durationMs, {
+    isPlaying: snapshot.isPlaying,
+    ...(barWidth ? { width: barWidth } : {}),
+  });
   return `${current} ${bar} ${formatClock(snapshot.durationMs)}`;
 }
 

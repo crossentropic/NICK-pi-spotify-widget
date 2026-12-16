@@ -18,6 +18,15 @@ export const defaultOverlayTheme: OverlayTheme = {
   fg: (_color, text) => text,
 };
 
+export function adaptOverlayTheme(theme: OverlayTheme | { fg: (color: any, text: string) => string }): OverlayTheme {
+  return {
+    fg: (color: ThemeColor, text: string) => {
+      if (color === "border") return theme.fg("dim", text);
+      return theme.fg(color, text);
+    },
+  };
+}
+
 export const DEFAULT_OVERLAY_WIDTH = 46;
 export const MIN_OVERLAY_WIDTH = 28;
 
@@ -216,8 +225,12 @@ export class SpotifyOverlayComponent implements Component {
   private tui: TuiRequestRenderer | null = null;
   private cachedLines: readonly string[] | null = null;
 
-  constructor(theme: OverlayTheme = defaultOverlayTheme, width = DEFAULT_OVERLAY_WIDTH, tui?: TuiRequestRenderer) {
-    this.theme = theme;
+  constructor(
+    theme: OverlayTheme | { fg: (color: any, text: string) => string } = defaultOverlayTheme,
+    width = DEFAULT_OVERLAY_WIDTH,
+    tui?: TuiRequestRenderer,
+  ) {
+    this.theme = adaptOverlayTheme(theme);
     this.width = width;
     this.tui = tui ?? null;
   }
@@ -226,8 +239,8 @@ export class SpotifyOverlayComponent implements Component {
     this.tui = tui;
   }
 
-  setTheme(theme: OverlayTheme): void {
-    this.theme = theme;
+  setTheme(theme: OverlayTheme | { fg: (color: any, text: string) => string }): void {
+    this.theme = adaptOverlayTheme(theme);
     this.invalidate();
   }
 

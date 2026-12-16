@@ -555,12 +555,12 @@ async function handleSpotifyCommand(pi: ExtensionAPI, args: string, ctx: WidgetC
 
   if (command === "login") {
     try {
-      const clientId = await ensureClientIdForLogin(ctx as ExtensionCommandContext);
+      const clientId = await ensureClientIdForLogin(ctx as unknown as ExtensionCommandContext);
       if (!clientId) return;
       await login({
         clientId,
         onAuthorizeUrl: (authorizeUrl) => {
-          void showCommandOutput(pi, ctx as ExtensionCommandContext, "authorize-url", ["### Spotify authorization", "", authorizeUrl].join("\n"));
+          void showCommandOutput(pi, ctx as unknown as ExtensionCommandContext, "authorize-url", ["### Spotify authorization", "", authorizeUrl].join("\n"));
         },
       });
       showText(ctx, "Spotify login successful.");
@@ -573,7 +573,7 @@ async function handleSpotifyCommand(pi: ExtensionAPI, args: string, ctx: WidgetC
   }
 
   if (command === "status") {
-    await showCommandOutput(pi, ctx as ExtensionCommandContext, "status", formatStatusMarkdown());
+    await showCommandOutput(pi, ctx as unknown as ExtensionCommandContext, "status", formatStatusMarkdown());
     ctx.ui.setStatus("spotify", statusFooterText());
     return;
   }
@@ -604,7 +604,7 @@ async function handleSpotifyCommand(pi: ExtensionAPI, args: string, ctx: WidgetC
   }
 
   if (command === "help") {
-    await showCommandOutput(pi, ctx as ExtensionCommandContext, "help", formatPlaybackHelpMarkdown());
+    await showCommandOutput(pi, ctx as unknown as ExtensionCommandContext, "help", formatPlaybackHelpMarkdown());
     return;
   }
 
@@ -621,7 +621,7 @@ async function handleSpotifyCommand(pi: ExtensionAPI, args: string, ctx: WidgetC
       }
       const customPrefix = trimmed.slice(command.length).trim();
       const result = openSpotifySharePost(snapshot, { customPrefix: customPrefix || undefined });
-      await showCommandOutput(pi, ctx as ExtensionCommandContext, "share", shareOutputMarkdown(result));
+      await showCommandOutput(pi, ctx as unknown as ExtensionCommandContext, "share", shareOutputMarkdown(result));
       showText(ctx, "Opening X compose. Screenshot upload is manual.");
     } catch (error) {
       showText(ctx, error instanceof Error ? error.message : String(error), "warning");
@@ -848,7 +848,7 @@ export default function spotifyWidgetExtension(pi: ExtensionAPI) {
       handler: async (args, ctx) => {
         if (!ctx.hasUI) return;
         const suffix = String(args ?? "").trim();
-        await handleSpotifyCommand(pi, suffix ? `${command} ${suffix}` : command, ctx);
+        await handleSpotifyCommand(pi, suffix ? `${command} ${suffix}` : command, ctx as unknown as WidgetCtx);
       },
     });
   }
