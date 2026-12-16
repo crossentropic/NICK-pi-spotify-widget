@@ -18,6 +18,16 @@ When the user asks about music control or sharing, run the matching Pi command.
 
 If the user wants to play a specific track by URL, run `/spotify:play-uri <spotify-url>`.
 
+## Lyrics & Overlay
+
+| User intent | Run |
+|---|---|
+| 歌詞 / toggle lyrics | `/spotify:lyrics` |
+| 1行歌詞 / 1-line lyrics | `/spotify:lyrics 1` |
+| 2行歌詞 / 2-line lyrics | `/spotify:lyrics 2` |
+| 歌詞オフ / disable lyrics | `/spotify:lyrics off` |
+| 表示モード / display mode | `/spotify:display [overlay\|dock\|both\|off]` |
+
 ## Share to X (soccer-widget style)
 
 | User intent | Run |

@@ -5,6 +5,7 @@ import {
   parseLrc,
   getActiveLyricLines,
   getLyricsCacheKey,
+  stripTrackNoise,
   loadLyrics,
   clearLyricsCache,
 } from "../lib/lyrics.ts";
@@ -129,4 +130,123 @@ test("loadLyrics handles 404 and instrumental tracks gracefully", async () => {
   const resultCached = await loadLyrics(snapshot, mockFetchNotFound);
   assert.equal(resultCached, null);
   assert.equal(fetchCalls, 1);
+});
+
+test("stripTrackNoise removes features, remasters, and edits cleanly", () => {
+  assert.equal(stripTrackNoise("Sunshine (feat. Fousheé)"), "Sunshine");
+  assert.equal(stripTrackNoise("Track Title [ft. Someone Else]"), "Track Title");
+  assert.equal(stripTrackNoise("In The End - Remastered"), "In The End");
+  assert.equal(stripTrackNoise("Bohemian Rhapsody - 2011 Remaster"), "Bohemian Rhapsody");
+  assert.equal(stripTrackNoise("Song - Radio Edit"), "Song");
+  assert.equal(stripTrackNoise("Single Track - Single Version"), "Single Track");
+  // Leaves clean titles untouched
+  assert.equal(stripTrackNoise("Sunshine"), "Sunshine");
+  assert.equal(stripTrackNoise("Simon & Garfunkel"), "Simon & Garfunkel");
+});
+
+test("loadLyrics omits album_name on primary query", async () => {
+  clearLyricsCache();
+
+  let requestedUrl = "";
+  const mockFetch = async (url) => {
+    requestedUrl = url;
+    return {
+      ok: true,
+      json: async () => ({ syncedLyrics: "[00:10.00] Line" }),
+    };
+  };
+
+  const snapshot = {
+    track: "Sunshine (feat. Fousheé)",
+    artist: "Steve Lacy",
+    album: "Sunshine (feat. Fousheé)", // single release
+    durationMs: 290166,
+    trackId: "spotify:track:sunshine1",
+  };
+
+  await loadLyrics(snapshot, mockFetch);
+  assert.ok(!requestedUrl.includes("album_name="), "Primary query should not constrain album_name");
+  assert.ok(requestedUrl.includes("duration=290"), "Primary query should include duration");
+  assert.ok(requestedUrl.includes("artist_name=Steve+Lacy"));
+});
+
+test("loadLyrics falls back to stripped title and drops duration on 404", async () => {
+  clearLyricsCache();
+
+  const calls = [];
+  const mockFetch = async (url) => {
+    calls.push(url);
+    if (calls.length === 1) {
+      // First attempt (with duration & full title) fails with 404
+      return { ok: false, status: 404, text: async () => "Not found" };
+    }
+    // Fallback attempt succeeds
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ syncedLyrics: "[00:20.00] Fallback lyrics" }),
+    };
+  };
+
+  const snapshot = {
+    track: "Sunshine (feat. Fousheé)",
+    artist: "Steve Lacy",
+    durationMs: 285000,
+    trackId: "spotify:track:sunshine2",
+  };
+
+  const lyrics = await loadLyrics(snapshot, mockFetch);
+  assert.equal(calls.length, 2, "Expected exactly 2 requests (primary then fallback)");
+  assert.ok(calls[0].includes("duration=285"), "First request had duration");
+  assert.ok(!calls[1].includes("duration="), "Fallback request dropped duration");
+  assert.ok(calls[1].includes("track_name=Sunshine&"), "Fallback request stripped '(feat. Fousheé)'");
+  assert.equal(lyrics?.length, 1);
+  assert.equal(lyrics?.[0].text, "Fallback lyrics");
+});
+
+test("loadLyrics preserves complex artist names (commas & ampersands) untouched", async () => {
+  clearLyricsCache();
+
+  const calls = [];
+  const mockFetch = async (url) => {
+    calls.push(url);
+    return {
+      ok: true,
+      json: async () => ({ syncedLyrics: "[00:10.00] Lyrics" }),
+    };
+  };
+
+  const snapshot = {
+    track: "EARFQUAKE",
+    artist: "Tyler, The Creator",
+    trackId: "spotify:track:tyler1",
+  };
+
+  await loadLyrics(snapshot, mockFetch);
+  assert.ok(calls[0].includes("artist_name=Tyler%2C+The+Creator"), "Artist with comma should not be split");
+});
+
+test("loadLyrics does NOT negative-cache transient network or 5xx errors", async () => {
+  clearLyricsCache();
+
+  let calls = 0;
+  const mockFetch500 = async () => {
+    calls += 1;
+    return { ok: false, status: 500, text: async () => "Internal Server Error" };
+  };
+
+  const snapshot = {
+    track: "Transient Error Track",
+    artist: "Some Band",
+    trackId: "spotify:track:transient1",
+  };
+
+  const firstResult = await loadLyrics(snapshot, mockFetch500);
+  assert.equal(firstResult, null);
+  assert.equal(calls, 1);
+
+  // Second call should retry because 500 was not negative-cached!
+  const secondResult = await loadLyrics(snapshot, mockFetch500);
+  assert.equal(secondResult, null);
+  assert.equal(calls, 2, "Should have retried fetch instead of hitting negative cache");
 });

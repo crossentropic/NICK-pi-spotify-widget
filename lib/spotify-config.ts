@@ -33,9 +33,11 @@ export const WIDGET_ID = "pi-spotify-widget";
 export type ClientIdSource = "environment" | "stored" | "bundled" | "missing";
 export type PlaybackSource = "api" | "macos" | "auto";
 export type DisplayVariant = "overlay" | "dock" | "both" | "off";
+export type LyricsMode = "1" | "2" | "off";
 
 export const PLAYBACK_SOURCES: readonly PlaybackSource[] = ["api", "macos", "auto"] as const;
 export const DISPLAY_VARIANTS: readonly DisplayVariant[] = ["overlay", "dock", "both", "off"] as const;
+export const LYRICS_MODES: readonly LyricsMode[] = ["1", "2", "off"] as const;
 
 export function parsePlaybackSource(raw: string | undefined): PlaybackSource | null {
   const normalized = raw?.trim().toLowerCase();
@@ -56,11 +58,29 @@ export function parseDisplayVariant(raw: string | undefined): DisplayVariant | n
   return null;
 }
 
+export function parseLyricsMode(raw: string | undefined): LyricsMode | null {
+  const normalized = raw?.trim().toLowerCase();
+  if (normalized === "1" || normalized === "1-line" || normalized === "1line" || normalized === "one" || normalized === "single") {
+    return "1";
+  }
+  if (normalized === "2" || normalized === "2-line" || normalized === "2line" || normalized === "two" || normalized === "double") {
+    return "2";
+  }
+  if (normalized === "off" || normalized === "0" || normalized === "false" || normalized === "none") {
+    return "off";
+  }
+  if (normalized === "on" || normalized === "true") {
+    return "1";
+  }
+  return null;
+}
+
 export interface SpotifyClientConfigRecord {
   clientId?: string;
   pollIntervalMs?: number;
   playbackSource?: PlaybackSource;
   displayVariant?: DisplayVariant;
+  lyricsMode?: LyricsMode;
   pixelated?: boolean;
   updatedAt: string;
 }
@@ -193,6 +213,24 @@ export function resolvePixelated(env: NodeJS.ProcessEnv = process.env): boolean 
   const stored = loadStoredPixelated();
   if (stored !== undefined) return stored;
   return true;
+}
+
+export function loadStoredLyricsMode(): LyricsMode | undefined {
+  const parsed = readConfigRecord();
+  return parseLyricsMode(parsed.lyricsMode) ?? undefined;
+}
+
+export function saveStoredLyricsMode(mode: LyricsMode): LyricsMode {
+  writeConfigRecord({ lyricsMode: mode });
+  return mode;
+}
+
+export function resolveLyricsMode(env: NodeJS.ProcessEnv = process.env): LyricsMode {
+  const envParsed = parseLyricsMode(env.PI_SPOTIFY_LYRICS);
+  if (envParsed) return envParsed;
+  const stored = loadStoredLyricsMode();
+  if (stored) return stored;
+  return "2";
 }
 
 export function clearStoredClientId(

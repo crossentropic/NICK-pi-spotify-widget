@@ -42,16 +42,21 @@ import {
   type DisplayVariant,
   DISPLAY_VARIANTS,
   parseDisplayVariant,
+  type LyricsMode,
+  LYRICS_MODES,
+  parseLyricsMode,
   type PlaybackSource,
   parsePlaybackSource,
   REDIRECT_URI,
   resolveClientId,
   resolveDisplayVariant,
+  resolveLyricsMode,
   resolvePixelated,
   resolvePlaybackSource,
   resolvePollIntervalMs,
   saveStoredClientId,
   saveStoredDisplayVariant,
+  saveStoredLyricsMode,
   saveStoredPixelated,
   saveStoredPlaybackSource,
   saveStoredPollIntervalMs,
@@ -121,6 +126,7 @@ const COMMANDS = [
   ["res", "cycle or set album cover resolution (8, 12, 16, 20, or custom 6-32)"],
   ["display", "cycle or set playback display mode (overlay, dock, both, off)"],
   ["pixelate", "toggle album cover pixelation (on: pixel art, off: unpixelated image)"],
+  ["lyrics", "cycle or set overlay lyrics mode (1-line, 2-line, off)"],
 ] as const;
 
 export const RESOLUTIONS = [8, 12, 16, 20] as const;
@@ -141,6 +147,7 @@ let currentPollIntervalMs = resolvePollIntervalMs();
 let currentPlaybackSource: PlaybackSource = resolvePlaybackSource();
 let currentDisplayVariant: DisplayVariant = resolveDisplayVariant();
 let currentPixelated: boolean = resolvePixelated();
+let currentLyricsMode: LyricsMode = resolveLyricsMode();
 let macosBridgeDisabledForSession = false;
 let lastRefreshUsedLocalBridge = false;
 
@@ -316,7 +323,7 @@ function applySnapshotToWidget(setWidget: SetWidget, theme: Theme, snapshot: Pla
   const coverArt = cachedArt ?? (targetCoverUrl ? renderPlaceholderArt(currentArtResolution) : undefined);
 
   // Trigger lyrics loading if active track and overlay is active
-  if (overlayComponent && isOverlayEnabled() && snapshot?.track) {
+  if (overlayComponent && isOverlayEnabled() && currentLyricsMode !== "off" && snapshot?.track) {
     const lyricsKey = getLyricsCacheKey(snapshot);
     if (!hasCachedLyrics(lyricsKey)) {
       void loadLyrics(snapshot, fetch).then((lyrics) => {
@@ -334,11 +341,12 @@ function applySnapshotToWidget(setWidget: SetWidget, theme: Theme, snapshot: Pla
   const lyricsKey = snapshot?.track ? getLyricsCacheKey(snapshot) : "";
   const cachedLyrics = lyricsKey ? getCachedLyrics(lyricsKey) : undefined;
   const progressMs = snapshot ? effectiveProgressMs(snapshot, Date.now()) : undefined;
-  const lyrics = getActiveLyricLines(cachedLyrics, progressMs, 1);
+  const lyricsCount = currentLyricsMode === "off" ? 0 : parseInt(currentLyricsMode, 10);
+  const lyrics = lyricsCount > 0 ? getActiveLyricLines(cachedLyrics, progressMs, lyricsCount) : [];
 
   // Update floating top-right overlay if active
   if (overlayComponent) {
-    overlayComponent.update(snapshot, { stale, coverArt, lyrics });
+    overlayComponent.update(snapshot, { stale, coverArt, lyrics, maxLyricsRows: lyricsCount });
     if (overlayHandle) {
       overlayHandle.setHidden(!isOverlayEnabled());
     }
@@ -461,10 +469,11 @@ function resetDisplayTimer(ctx: WidgetCtx): void {
         const progressMs = effectiveProgressMs(lastSnapshot, now);
         const lyricsKey = lastSnapshot.track ? getLyricsCacheKey(lastSnapshot) : "";
         const cachedLyrics = lyricsKey ? getCachedLyrics(lyricsKey) : undefined;
-        const lyrics = getActiveLyricLines(cachedLyrics, progressMs, 1);
+        const lyricsCount = currentLyricsMode === "off" ? 0 : parseInt(currentLyricsMode, 10);
+        const lyrics = lyricsCount > 0 ? getActiveLyricLines(cachedLyrics, progressMs, lyricsCount) : [];
 
         if (overlayComponent) {
-          overlayComponent.update(lastSnapshot, { stale: lastSnapshotStale, coverArt, lyrics });
+          overlayComponent.update(lastSnapshot, { stale: lastSnapshotStale, coverArt, lyrics, maxLyricsRows: lyricsCount });
         }
         if (isDockEnabled()) {
           ctx.ui.setWidget(WIDGET_ID, renderSnapshot(lastSnapshot, ctx.ui.theme, { stale: lastSnapshotStale, coverArt }));
@@ -492,6 +501,7 @@ function bindWidgetContext(ctx: WidgetCtx): void {
   currentPlaybackSource = resolvePlaybackSource();
   currentDisplayVariant = resolveDisplayVariant();
   currentPixelated = resolvePixelated();
+  currentLyricsMode = resolveLyricsMode();
   macosBridgeDisabledForSession = false;
   lastRefreshUsedLocalBridge = false;
   startOverlayIfNeeded(ctx);
@@ -740,6 +750,29 @@ async function handleSpotifyCommand(pi: ExtensionAPI, args: string, ctx: WidgetC
     return;
   }
 
+  if (command === "lyrics" || command === "lyric") {
+    const arg = trimmed.slice(command.length).trim().toLowerCase();
+    let targetMode: LyricsMode;
+    if (!arg || arg === "toggle" || arg === "cycle") {
+      const idx = LYRICS_MODES.indexOf(currentLyricsMode);
+      targetMode = LYRICS_MODES[(idx + 1) % LYRICS_MODES.length]!;
+    } else {
+      const parsed = parseLyricsMode(arg);
+      if (!parsed) {
+        showText(ctx, "Usage: /spotify:lyrics [1|2|off|toggle]", "warning");
+        return;
+      }
+      targetMode = parsed;
+    }
+    currentLyricsMode = saveStoredLyricsMode(targetMode);
+    if (widgetCtx && lastSnapshot) {
+      applySnapshotToWidget((id, lines) => widgetCtx!.ui.setWidget(id, lines), widgetCtx.ui.theme, lastSnapshot, lastSnapshotStale);
+    }
+    const label = currentLyricsMode === "off" ? "off" : `${currentLyricsMode}-line`;
+    showText(ctx, `Spotify overlay lyrics set to: ${label}.`);
+    return;
+  }
+
   if (command === "play-uri" || command === "playuri") {
     try {
       const uriArg = trimmed.slice(command.length).trim();
@@ -786,6 +819,7 @@ export const __testing = {
     currentPlaybackSource = resolvePlaybackSource();
     currentDisplayVariant = resolveDisplayVariant();
     currentPixelated = resolvePixelated();
+    currentLyricsMode = resolveLyricsMode();
     macosBridgeDisabledForSession = false;
     lastRefreshUsedLocalBridge = false;
     stopOverlay();
@@ -800,6 +834,7 @@ export default function spotifyWidgetExtension(pi: ExtensionAPI) {
     currentPlaybackSource = resolvePlaybackSource();
     currentDisplayVariant = resolveDisplayVariant();
     currentPixelated = resolvePixelated();
+    currentLyricsMode = resolveLyricsMode();
     macosBridgeDisabledForSession = false;
     lastRefreshUsedLocalBridge = false;
     startOverlayIfNeeded(ctx as unknown as WidgetCtx);

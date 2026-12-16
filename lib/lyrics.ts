@@ -116,8 +116,22 @@ export function getActiveLyricLines(
 }
 
 /**
+ * Strips common Spotify clutter from track titles (features, remaster info, edits)
+ * for fallback lookup.
+ */
+export function stripTrackNoise(title: string): string {
+  return title
+    .replace(/\s*[\(\[](?:feat\.|ft\.)\s+[^\)\]]+[\)\]]/gi, "")
+    .replace(/\s*-\s*(?:remaster(?:ed)?(?:\s+\d+)?|\d{4}\s+remaster|radio edit|single version)$/i, "")
+    .trim();
+}
+
+/**
  * Fetches synced lyrics from LRCLIB for the given playback snapshot.
- * Deduplicates in-flight requests and caches results (including negative results).
+ * Uses a lean 2-step strategy:
+ * 1. Fast path: query /api/get with raw track, artist, and duration (omitting album_name).
+ * 2. Fallback (only on 404): query /api/get with stripped title and untouched artist without duration.
+ * Deduplicates in-flight requests and caches results (including confirmed 404s).
  */
 export async function loadLyrics(
   snapshot: PlaybackSnapshot,
@@ -135,25 +149,47 @@ export async function loadLyrics(
 
   const promise = (async () => {
     try {
-      const params = new URLSearchParams({
-        track_name: snapshot.track,
-        artist_name: snapshot.artist,
-      });
-      if (snapshot.album) {
-        params.set("album_name", snapshot.album);
-      }
-      if (typeof snapshot.durationMs === "number" && snapshot.durationMs > 0) {
-        params.set("duration", String(Math.round(snapshot.durationMs / 1000)));
-      }
+      const durationSec = typeof snapshot.durationMs === "number" && snapshot.durationMs > 0
+        ? Math.round(snapshot.durationMs / 1000)
+        : undefined;
 
-      const url = `${LRCLIB_BASE_URL}?${params.toString()}`;
-      const res = await fetchFn(url, {
-        headers: { "User-Agent": USER_AGENT },
-        signal: AbortSignal.timeout(LYRICS_FETCH_TIMEOUT_MS),
-      });
+      const fetchApiGet = async (track: string, artist: string, dur?: number) => {
+        const params = new URLSearchParams({
+          track_name: track,
+          artist_name: artist,
+        });
+        if (dur !== undefined) {
+          params.set("duration", String(dur));
+        }
+        return fetchFn(`${LRCLIB_BASE_URL}?${params.toString()}`, {
+          headers: { "User-Agent": USER_AGENT },
+          signal: AbortSignal.timeout(LYRICS_FETCH_TIMEOUT_MS),
+        });
+      };
+
+      // Step 1: Fast path — exact track + untouched artist + duration (no album_name)
+      let res = await fetchApiGet(snapshot.track, snapshot.artist, durationSec);
+
+      // Step 2: Fallback — only if Step 1 returned 404
+      if (res.status === 404) {
+        if (typeof res.text === "function") {
+          await res.text().catch(() => {});
+        }
+        const cleanTitle = stripTrackNoise(snapshot.track);
+        // Only retry if title was cleaned or if we had a duration constraint to drop
+        if (cleanTitle !== snapshot.track || durationSec !== undefined) {
+          res = await fetchApiGet(cleanTitle, snapshot.artist);
+        }
+      }
 
       if (!res.ok) {
-        lyricsCache.set(key, null);
+        if (typeof res.text === "function") {
+          await res.text().catch(() => {});
+        }
+        // Only negative-cache on confirmed 404, never on transient 5xx, 429, or network errors
+        if (res.status === 404) {
+          lyricsCache.set(key, null);
+        }
         return null;
       }
 
@@ -168,6 +204,7 @@ export async function loadLyrics(
       lyricsCache.set(key, lines);
       return lines;
     } catch {
+      // Don't negative-cache network errors or timeouts so subsequent polls can retry
       return null;
     } finally {
       inFlightFetches.delete(key);

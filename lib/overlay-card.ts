@@ -27,11 +27,42 @@ export interface OverlayCardOptions {
   now?: number;
   stale?: boolean;
   lyrics?: string[];
+  maxLyricsRows?: number;
   sourceHint?: string;
 }
 
 export function visualWidth(text: string): number {
   return displayWidth(stripImageSequences(stripAnsi(text)));
+}
+
+/**
+ * Wraps a long text string across two lines at whitespace boundaries where possible.
+ */
+export function wrapIntoTwoLines(text: string, maxWidth: number): [string, string] {
+  const words = text.split(/\s+/);
+  let line1 = "";
+  let i = 0;
+
+  for (; i < words.length; i += 1) {
+    const word = words[i]!;
+    const candidate = line1 ? `${line1} ${word}` : word;
+    if (visualWidth(candidate) <= maxWidth) {
+      line1 = candidate;
+    } else {
+      break;
+    }
+  }
+
+  if (!line1 && words.length > 0) {
+    const firstWord = words[0]!;
+    line1 = truncate(firstWord, maxWidth).replace(/\.\.\.$/, "");
+    const remainder = firstWord.slice(line1.length);
+    const restWords = [remainder, ...words.slice(1)].filter(Boolean).join(" ");
+    return [line1, truncate(restWords, maxWidth)];
+  }
+
+  const line2 = truncate(words.slice(i).join(" "), maxWidth);
+  return [line1, line2];
 }
 
 function padLine(content: string, targetWidth: number): string {
@@ -130,14 +161,32 @@ export function renderOverlayCard(
   }
 
   // 3. Optional lyrics section (spaced cleanly without internal divider lines)
-  const lyricLines = (options?.lyrics ?? []).filter((l) => Boolean(l && l.trim()));
-  if (lyricLines.length > 0) {
+  const rawLyrics = (options?.lyrics ?? []).filter((l) => Boolean(l && l.trim()));
+  const maxRows = options?.maxLyricsRows ?? 2;
+  if (rawLyrics.length > 0 && maxRows > 0) {
+    const currentLine = rawLyrics[0]!;
+    const nextLine = rawLyrics[1];
+
+    const rowsToRender: { text: string; color: ThemeColor }[] = [];
+
+    if (maxRows >= 2 && visualWidth(currentLine) > contentW) {
+      // Current line is too long for 1 row: wrap and fill second row with rest of current line
+      const [part1, part2] = wrapIntoTwoLines(currentLine, contentW);
+      rowsToRender.push({ text: part1, color: "accent" });
+      if (part2) {
+        rowsToRender.push({ text: part2, color: "accent" });
+      }
+    } else {
+      // Current line fits in 1 row (or single-row mode)
+      rowsToRender.push({ text: truncate(currentLine, contentW), color: "accent" });
+      if (maxRows >= 2 && nextLine) {
+        rowsToRender.push({ text: truncate(nextLine, contentW), color: "dim" });
+      }
+    }
+
     lines.push(theme.fg("border", "│ ") + " ".repeat(contentW) + theme.fg("border", " │"));
-    for (let i = 0; i < lyricLines.length; i += 1) {
-      const lyricLine = lyricLines[i]!;
-      const truncatedLyric = truncate(lyricLine, contentW);
-      const color = i === 0 ? "muted" : "dim";
-      const row = padLine(theme.fg(color, truncatedLyric), contentW);
+    for (const rowItem of rowsToRender) {
+      const row = padLine(theme.fg(rowItem.color, rowItem.text), contentW);
       lines.push(theme.fg("border", "│ ") + row + theme.fg("border", " │"));
     }
   }
@@ -160,6 +209,7 @@ export class SpotifyOverlayComponent implements Component {
   private snapshot: PlaybackSnapshot | null = null;
   private coverArt: string[] | undefined = undefined;
   private lyrics: string[] | undefined = undefined;
+  private maxLyricsRows = 2;
   private stale = false;
   private sourceHint: string | undefined = undefined;
   private theme: OverlayTheme;
@@ -187,6 +237,7 @@ export class SpotifyOverlayComponent implements Component {
       stale?: boolean;
       coverArt?: string[];
       lyrics?: string[];
+      maxLyricsRows?: number;
       sourceHint?: string;
     },
   ): void {
@@ -194,6 +245,7 @@ export class SpotifyOverlayComponent implements Component {
     this.stale = options?.stale ?? false;
     this.coverArt = options?.coverArt;
     if (options?.lyrics !== undefined) this.lyrics = options.lyrics;
+    if (options?.maxLyricsRows !== undefined) this.maxLyricsRows = options.maxLyricsRows;
     if (options?.sourceHint !== undefined) this.sourceHint = options.sourceHint;
     this.invalidate();
     this.tui?.requestRender();
@@ -211,6 +263,7 @@ export class SpotifyOverlayComponent implements Component {
       coverArt: this.coverArt,
       stale: this.stale,
       lyrics: this.lyrics,
+      maxLyricsRows: this.maxLyricsRows,
       sourceHint: this.sourceHint,
     });
     this.cachedLines = lines;

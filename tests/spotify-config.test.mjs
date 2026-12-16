@@ -153,3 +153,37 @@ test("pixelated config round-trip and resolve precedence", async () => {
     assert.equal(resolvePixelated({ PI_SPOTIFY_PIXELATE: "on" }), true);
   });
 });
+
+test("lyrics mode config round-trip and resolve precedence", async () => {
+  await withConfigEnv(async ({
+    parseLyricsMode,
+    resolveLyricsMode,
+    loadStoredLyricsMode,
+    saveStoredLyricsMode,
+  }) => {
+    assert.equal(parseLyricsMode("1"), "1");
+    assert.equal(parseLyricsMode("1-line"), "1");
+    assert.equal(parseLyricsMode("2"), "2");
+    assert.equal(parseLyricsMode("2-line"), "2");
+    assert.equal(parseLyricsMode("off"), "off");
+    assert.equal(parseLyricsMode("none"), "off");
+    assert.equal(parseLyricsMode("invalid"), null);
+
+    // Default is "2" (2-line)
+    assert.equal(resolveLyricsMode({}), "2");
+
+    // Stored config round-trip
+    assert.equal(loadStoredLyricsMode(), undefined);
+    saveStoredLyricsMode("1");
+    assert.equal(loadStoredLyricsMode(), "1");
+    assert.equal(resolveLyricsMode({}), "1");
+
+    saveStoredLyricsMode("off");
+    assert.equal(loadStoredLyricsMode(), "off");
+    assert.equal(resolveLyricsMode({}), "off");
+
+    // Environment variable overrides
+    assert.equal(resolveLyricsMode({ PI_SPOTIFY_LYRICS: "2" }), "2");
+    assert.equal(resolveLyricsMode({ PI_SPOTIFY_LYRICS: "off" }), "off");
+  });
+});
