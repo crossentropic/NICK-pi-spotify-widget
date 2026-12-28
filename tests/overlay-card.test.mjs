@@ -113,11 +113,10 @@ test("renderOverlayCard formats optional lyrics cleanly without internal divider
     now: 1_700_000_000_000,
   });
 
-  // 1 top + 3 track info + 1 blank top spacer + 2 lyrics + 1 bottom = 8 lines
-  assert.equal(lines.length, 8);
+  // 1 top + 3 track info + 2 lyrics + 1 bottom = 7 lines (without blank spacer row)
+  assert.equal(lines.length, 7);
   assert.ok(!lines.some((l) => l.includes("├")), "must not draw internal divider lines");
-  assert.match(lines[4], /^│ +│$/);
-  assert.match(lines[5], /^│ Imagine there's no heaven +│$/);
+  assert.match(lines[4], /^│ Imagine there's no heaven +│$/);
 
   for (const line of lines) {
     assert.equal(visualWidth(line), width);
@@ -145,10 +144,10 @@ test("renderOverlayCard wraps long current lyric across two lines instead of sho
     lyrics,
   });
 
-  // Long lyric wraps across both lines 5 and 6
-  assert.equal(lines.length, 8);
-  assert.match(lines[5], /^│ Because I'm easy come, easy go, +│$/);
-  assert.match(lines[6], /^│ little high, little low +│$/);
+  // Long lyric wraps across both lines 4 and 5
+  assert.equal(lines.length, 7);
+  assert.match(lines[4], /^│ Because I'm easy come, easy go, +│$/);
+  assert.match(lines[5], /^│ little high, little low +│$/);
   assert.ok(!lines.some((l) => l.includes("Any way the wind blows")), "next line should be replaced by wrapped current line");
 
   for (const line of lines) {
