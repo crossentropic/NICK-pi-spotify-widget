@@ -193,8 +193,7 @@ export function renderOverlayCard(
       }
     }
 
-    // Do not insert an extra blank spacer row before lyrics, keeping the card
-    // compact even in terminals with taller font line spacing (e.g. Ghostty).
+    lines.push(theme.fg("border", "│ ") + " ".repeat(contentW) + theme.fg("border", " │"));
     for (const rowItem of rowsToRender) {
       const row = padLine(theme.fg(rowItem.color, rowItem.text), contentW);
       lines.push(theme.fg("border", "│ ") + row + theme.fg("border", " │"));
